@@ -26,7 +26,9 @@ def fetch(tk, day): return data.fetch_yahoo(tk)          # day 只當 cache key�
 def calc_metrics(tk, last, n, data_key, kind, _df): return metrics.compute_metrics(_df, kind=kind)
 @st.cache_data
 def _read_ref(path, mtime):   # path、mtime 只當 cache key：檔案換了就重讀
-    f = Path(path); meta = f.with_suffix('.json'); return pd.read_parquet(f), (json.loads(meta.read_text()) if meta.exists() else {})
+    f = Path(path); meta = f.with_suffix('.json')
+    sidecar = json.loads(meta.read_text()) if meta.exists() else {}
+    return pd.read_parquet(f), market.read_reference_metadata(f, sidecar)
 def load_ref(kind, mkt='US'):
     f = ref_path(kind, mkt)
     if not f.exists(): return None, None
@@ -60,7 +62,7 @@ with st.sidebar:
     if tk is None:
         st.error("請輸入有效的股票代號，例如 2330.TW、AAPL 或 ^TWII。")
         st.stop()
-    MKT = market.market_of(tk); COST = market.COSTS[MKT]; POOL = market.pick_pool(MKT, ROOT)[0]   # 市場 → 回測來回成本、SMA 基準池（台股池不存在就是 'US'）
+    MKT = market.market_of(tk); COST = market.cost_of(tk); POOL = market.pick_pool(MKT, ROOT)[0]   # 市場 → 回測來回成本、SMA 基準池（台股池不存在就是 'US'）
     if POOL == 'TW': ref, meta = load_ref('SMA', 'TW')
     kind_choice = st.radio("均線類型", ["SMA", "EMA", "SMA＋EMA 並列"], index=0, horizontal=True,
                            help="EMA 使用自己的 83 檔基準分佈（data/reference_ema.parquet）計算分數。選參數的規則（規則 B、短期 rescue）只在 SMA 上驗證過，EMA 結果屬於實驗性質。")
@@ -73,7 +75,7 @@ with st.sidebar:
         st.caption("中期＝短、長兩組權重平均（看近 2 年）")
     gap = st.slider("候選門檻：與最高分差距 ≤（分）", 3, 30, sel.GAP, 1, help="分數與該區間最高分相差在此範圍內的均線才列為候選（彼此至少差 3、最多 5 條）；預設 15")
     show_v2 = st.checkbox("顯示實驗選線 v2", False, help="實驗功能（尚未驗證）：短期 SMA15–45 用近 2 年選 2 條、中期 SMA46–70 用近 3 年選 1 條，長期沿用現行；與現行選線並列比較，不取代現行結果。只支援 SMA，需要 data/reference_v2.parquet。")
-    st.caption(f"基準：{len((meta or {}).get('tickers', []))} 檔，資料到 {(meta or {}).get('asof', '?')}")
+    st.caption(f"基準：{len((meta or {}).get('tickers', []))} 檔，{market.reference_coverage_label(meta)}")
 # ── 均線類型與基準分佈（EMA 基準不存在就退回只顯示 SMA）──
 KINDS = {"SMA": ["SMA"], "EMA": ["EMA"], "SMA＋EMA 並列": ["SMA", "EMA"]}[kind_choice]
 REFS = {'SMA': ref}; METAS = {'SMA': meta}
@@ -83,7 +85,7 @@ if 'EMA' in KINDS:
         st.warning("找不到 EMA 基準分佈（data/reference_ema.parquet）。請到 GitHub → Actions → build-reference-ema → Run workflow 產生。目前只顯示 SMA。")
         KINDS = ['SMA']
     else:
-        with st.sidebar: st.caption(f"EMA 基準：{len((METAS['EMA'] or {}).get('tickers', []))} 檔，資料到 {(METAS['EMA'] or {}).get('asof', '?')}")
+        with st.sidebar: st.caption(f"EMA 基準：{len((METAS['EMA'] or {}).get('tickers', []))} 檔，{market.reference_coverage_label(METAS['EMA'])}")
 if sum(ws_s.values()) == 0 or sum(ws_l.values()) == 0: st.warning("權重不能全為 0"); st.stop()
 ws = {'短': {k: v / 100 for k, v in ws_s.items()}, '長': {k: v / 100 for k, v in ws_l.items()}}
 
@@ -119,7 +121,7 @@ if 'SMA' in KINDS:
     except Exception: SC2Y = None
 if tk and st.query_params.get("ticker") != tk: st.query_params["ticker"] = tk   # 網址跟著代號，方便分享
 st.markdown(f"**{tk}**　資料到 {last}（{N} 根）　[在 Atlas 看圖表 ↗]({ATLAS_CHART}{quote(tk, safe='')})")
-st.caption(f"回測成本：每筆來回 {COST*100:.3g}%（{'台股：牌告手續費 0.1425%×2＋賣出證交稅 0.3%，不含券商折扣' if MKT == 'TW' else '美股'}）｜基準池：{'台股' if POOL == 'TW' else '美股'}"
+st.caption(f"回測成本：每筆來回 {COST*100:.3g}%（{market.cost_note(tk)}）｜基準池：{'台股' if POOL == 'TW' else '美股'}"
            f"{'（找不到台股基準 data/reference_tw.parquet，退回美股基準）' if MKT == 'TW' and POOL == 'US' else ''}｜價格：{'已還原股利' if df.attrs.get('adjusted') else '未還原股利（或無法確認）'}")
 for k in KINDS:
     sfx = f"（{k}）" if len(KINDS) > 1 else ""; suit_s, suit_l = SUIT[k]

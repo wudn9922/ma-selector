@@ -3,7 +3,7 @@ import json, re, sys
 from collections import Counter
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
-from core import universe
+from core import market, universe
 import build_reference as br, build_reference_v2 as b2
 def check(cond, msg): print(('PASS ' if cond else 'FAIL ') + msg); assert cond, msg
 
@@ -51,12 +51,15 @@ def test_floor():
 
 def _run(mod, tickers, fail, d, market='tw'):
     """假的 fetch_yahoo（合成資料；fail 內的代號丟例外），縮小名單後跑 main；回傳 (SystemExit code 或 None, 輸出檔路徑)"""
-    import contextlib, io, hashlib
+    import contextlib, io, hashlib, pandas as pd
     from regression_synth import synth
     from core import data
     def fake(tk, *a, **k):
         if tk in fail: raise OSError('no network')
-        return data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))
+        fixture = data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))
+        fixture['date'] -= pd.Timedelta(days=tickers.index(tk))
+        fixture['time'] = fixture['date'].dt.strftime('%Y-%m-%d')
+        return fixture
     old, oldT, oldS = data.fetch_yahoo, mod.TICKERS_TW, mod.time.sleep; data.fetch_yahoo = fake; mod.TICKERS_TW = tickers; mod.time.sleep = lambda s: None
     out = Path(d) / 'o.parquet'; code = None
     try:
@@ -75,6 +78,8 @@ def test_floor_behaviour():
             code, out = _run(mod, tk, {'5555.TW'}, d)
             meta = json.loads(out.with_suffix('.json').read_text()) if out.exists() else {}
             check(code is None and out.exists() and meta.get('tickers') == tk[:4] and meta.get('n') == len(pd.read_parquet(out)) and meta.get('market') == 'tw', f'{mod.__name__}：4/5 成功 → 寫 parquet＋json（tickers 只含成功者、market=tw）')
+            details = market.read_reference_metadata(out, meta)
+            check('asofMin' not in meta and details.get('asofMin', '9999-12-31') < meta['asof'], f'{mod.__name__}：最早日保留在 Parquet，原 JSON 鍵不變')
             if mod is b2: check(meta.get('version') == 'v2', 'v2 json 有 version=v2')
         with tempfile.TemporaryDirectory() as d:
             code, out = _run(mod, tk, {'4444.TW', '5555.TW'}, d)

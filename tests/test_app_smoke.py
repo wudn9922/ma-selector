@@ -5,7 +5,7 @@ import sys, hashlib
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, select as sel
+from core import data, market, select as sel
 data.fetch_yahoo = lambda tk: data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))   # 沙盒連不到 Yahoo
 from streamlit.testing.v1 import AppTest
 
@@ -74,12 +74,16 @@ tmp = tempfile.mkdtemp(); ema_ref = Path(tmp) / 'reference_ema.parquet'
 feats = []
 for sd in range(1, 7):
     Me = metrics.compute_metrics(data.normalize(synth(sd)), kind='EMA'); feats.append(score.make_features(Me).assign(ticker=f'T{sd}'))
-pd.concat(feats).to_parquet(ema_ref); os.environ['MA_SELECTOR_REF_EMA'] = str(ema_ref)
+market.write_reference(ema_ref, pd.concat(feats), earliest='2026-09-23', latest='2026-09-24')
+ema_ref.with_suffix('.json').write_text('{"asof":"2026-09-24","tickers":["T1","T2","T3","T4","T5","T6"],"kind":"EMA"}')
+os.environ['MA_SELECTOR_REF_EMA'] = str(ema_ref)
 at = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
 kind_radio().set_value('EMA').run()
 check(not at.exception and not at.error and not at.warning, 'EMA 模式（有基準）沒有例外／錯誤／警告')
 check(all(v.startswith('EMA') for v in mvals('短期最後選擇') + mvals('長期最後選擇')) and len(mvals('短期最後選擇')) == 1, f'EMA 模式：最後選擇值為 EMA…：{mvals("短期最後選擇")}')
 check(any('實驗性質' in c.value for c in at.caption), 'EMA 模式有實驗性質說明')
+check(any('EMA 基準：6 檔，個股資料日 2026-09-23 至 2026-09-24' in c.value for c in at.sidebar.caption),
+      '應用讀取 Parquet 與 JSON 後顯示實際日期區間')
 tb = [d for d in at.dataframe]; check(sum('反手報酬(選參數)' in t.value.columns for t in tb) == 3 and sum('突破成功率' in t.value.columns for t in tb) == 3, f'EMA 模式：候選表 3 張、原始表 3 張（共 {len(tb)} 表）')
 check(any('EMA' in m.value and '最後選擇' in m.value for m in at.markdown), 'EMA 模式：區段標題用 EMA')
 check(any(m.value.startswith('**EMA') and '原始統計' in m.value for m in at.markdown), 'EMA 模式：判定圖頁原始統計用 EMA')
@@ -194,7 +198,6 @@ cp = rank_caps(ap); check(not ap.exception and not ap.error and len(cp) == 6 and
 check(got(cp[:3]) == got(caps) and got(cp[3:]) == [(round(be[c], 1), pc0(Be, c, be[c]), 6) for c in ('短期', '中期', '長期')], f'EMA 對自己的 EMA 基準排名（n=6），SMA 對 83 檔：{got(cp[3:])}')
 check(len([c for c in ap.caption if HELP in c.value]) == 1, '並列模式說明 caption 只出現一次')
 # ── 市場成本、基準池、還原股利說明；全部候選報酬 ≤ 0 的警告（只新增檢查）──
-from core import market
 def cap_line(a): return [c.value for c in a.caption if c.value.startswith('回測成本')]
 def cost_input(a): return [n for n in a.number_input if n.label == '每筆來回成本 %']
 a_us = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
@@ -207,6 +210,9 @@ check(len(cost_input(a_tw)) == 1 and abs(cost_input(a_tw)[0].value - 0.585) < 1e
 dtw = data.normalize(synth(int(hashlib.md5('2330.TW'.encode()).hexdigest(), 16) % 10000))
 Rtw = sel.select(dtw, score.score_table(metrics.compute_metrics(dtw), pd.read_parquet(ROOT / 'data' / ('reference_tw.parquet' if has_tw else 'reference.parquet'))), cost=market.COSTS['TW'])
 check(any(f"最後選擇：SMA{Rtw['短期']['final']}" in m.value for m in a_tw.markdown), f"台股：選擇用台股成本計算（短期 SMA{Rtw['短期']['final']}）")
+a_etf = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a_etf.query_params['ticker'] = '0050.TW'; a_etf.run()
+check(not a_etf.exception and any('每筆來回 0.385%' in v and '證交稅 0.1%' in v for v in cap_line(a_etf)), '已核對的台股 ETF：說明及回測採 0.385%')
+check(len(cost_input(a_etf)) == 1 and abs(cost_input(a_etf)[0].value - 0.385) < 1e-9, '台股 ETF 回測成本預設 0.385%')
 _orig_select = sel.select
 def _all_losing(*a, **k):
     R_ = _orig_select(*a, **k)

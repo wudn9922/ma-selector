@@ -1,7 +1,7 @@
 """單一股票的「建議均線」摘要（給 Atlas 圖表用的 JSON）：與網頁預設完全相同的 production 流程
 （SMA、預設權重、gap=15、多空反手、規則 B＋短期 STRUCTURAL_RESCUE_10PT_10PP），只是把結果整理成可序列化的 dict。
 不改任何規則；資料不足（< MIN_BARS 根）回傳 None。
-VERSION 3（只多欄位，VERSION 2 的欄位名稱與意義不變）：market／costPct（回測用的來回成本，%；台股 0.585、美股 0.1，見 core/market.py）／referencePool（分數對哪個基準池排名）／
+VERSION 3（只多欄位，VERSION 2 的欄位名稱與意義不變）：market／costPct（回測用的來回成本，%；台股普通股 0.585、已確認台灣股票 ETF 0.385、美股 0.1，見 core/market.py）／referencePool（分數對哪個基準池排名）／
 adjusted（價格是否已還原股利）／scoring（分數模式，由 score.PCT_MODE＋select.SMOOTH_MODE＋windowMode 組成）；每個區間多 unsuitable（候選中最高反手報酬 ≤ 0）、
 held／previousFinal／computedFinal（批次用的 hysteresis：prev＝上一次發佈的 JSON；規則見 _hold，只在設定簽章相同時才會沿用舊 final；v2 區塊不套用）。
 VERSION 2 另附（只顯示，與網頁同源）：股票層級排名（core/standardize.py）、短中期候選的近2年分數(參考)、實驗選線 v2（core/select_v2.py）。
@@ -11,7 +11,7 @@ import numpy as np
 from . import metrics, score, select as sel, score_v2, select_v2, standardize, events as ev
 from .data import wilder_atr
 from .ma import moving_average
-from .market import market_of, COSTS
+from .market import market_of, cost_of
 MIN_BARS, FULL_BARS = 250 + 126, 756 + 110       # 與 app.py 相同：太少不算；不足 FULL_BARS 標記 limited（中長期視窗不足）
 RANGE_KEYS = {'短期': 'short', '中期': 'medium', '長期': 'long'}
 VERSION = 3
@@ -70,11 +70,11 @@ def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, 
     """df：data.normalize 後的日K；ref：基準分佈（reference.parquet）。回傳 dict 或 None（資料不足）
     ref_bests＝standardize.ref_stock_bests(ref)；ref_v2＝reference_v2.parquet；ref_bests_v2＝standardize.ref_stock_bests_v2(ref_v2)（都可省略）
     ref_pool／ref_pool_v2：呼叫端實際傳入的基準池（'TW'／'US'，只是記錄；沒給＝美股池，同過去；ref_pool_v2 沒給＝同 ref_pool）。
-    prev＝同一檔上一次發佈的 JSON（dict）或 None；只有批次用，網頁沒有。回測成本依 market_of(ticker)（core/market.py）。"""
+    prev＝同一檔上一次發佈的 JSON（dict）或 None；只有批次用，網頁沒有。回測成本依 cost_of(ticker)（core/market.py）。"""
     if window_mode not in sel.WINDOW_MODES: raise ValueError(f'window_mode must be one of {sel.WINDOW_MODES}')
     N = len(df)
     if N < MIN_BARS: return None
-    mkt = market_of(ticker); cost = COSTS[mkt]
+    mkt = market_of(ticker); cost = cost_of(ticker)
     M = metrics.compute_metrics(df, kind=kind); S = score.score_table(M, ref); R = sel.select(df, S, kind=kind, cost=cost, window_mode=window_mode); suit_s, suit_l = sel.suitability(S)
     head = dict(market=mkt, costPct=_num(cost * 100), referencePool=ref_pool, adjusted=bool(df.attrs.get('adjusted', False)), scoring=scoring_id(window_mode), windowMode=window_mode)
     same = isinstance(prev, dict) and all(prev.get(k) == v for k, v in {**head, 'kind': kind}.items() if k in SIG_KEYS)   # 設定簽章相同才可能沿用舊 final

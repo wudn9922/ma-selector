@@ -31,10 +31,27 @@ def arrays(df): return [df[k].to_numpy(float) for k in ('open', 'high', 'low', '
 R = repr   # repr 對 float 是精確的（含 nan），拿來比「逐位元組相同」
 
 def test_market_of():
-    for tk, m in (('AAPL', 'US'), ('BRK-B', 'US'), ('2330.TW', 'TW'), ('6274.TWO', 'TW'), ('2330.tw', 'TW'), (' 6274.two ', 'TW'), ('0050.TW', 'TW'), ('^TWII', 'US'), ('TW', 'US'), ('XTW', 'US'), ('TWO', 'US'), ('1234.TWX', 'US'), ('7203.T', 'US')):
+    for tk, m in (('AAPL', 'US'), ('BRK-B', 'US'), ('2330.TW', 'TW'), ('6274.TWO', 'TW'), ('2330.tw', 'TW'), (' 6274.two ', 'TW'), ('0050.TW', 'TW'), ('^TWII', 'TW'), ('TW', 'US'), ('XTW', 'US'), ('TWO', 'US'), ('1234.TWX', 'US'), ('7203.T', 'US')):
         check(market.market_of(tk) == m, f'market_of({tk!r}) == {m}')
     check(market.COSTS == {'TW': 0.00585, 'US': 0.001} and market.cost_of('2330.TW') == 0.00585 and market.cost_of('AAPL') == 0.001 and ev.COST == market.COSTS['US'], 'COSTS＝台股 0.585%／美股 0.1%，美股＝events.COST（舊行為）')
     check(abs(0.001425 * 2 + 0.003 - market.COSTS['TW']) < 1e-12, '台股成本＝牌告手續費 0.1425%×2＋賣出證交稅 0.3%')
+
+def test_known_etf_cost_and_reference_coverage():
+    check(market.cost_of(' 0050.tw ') == 0.00385 and market.cost_of('006208.TW') == 0.00385, '交易所已核對的台灣股票 ETF 只加 0.1% 賣出稅')
+    check(market.cost_of('2330.TW') == market.cost_of('01234.TW') == 0.00585, '一般台股或未核對的商品不猜 ETF')
+    check('不可直接交易' in market.cost_note('^TWII'), '加權指數標明僅成本模擬')
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'reference.parquet'
+        rows = pd.DataFrame({'ticker': ['AAA', 'BBB'], 'period': [20, 20]})
+        market.write_reference(path, rows, earliest='2026-12-01', latest='2026-12-02')
+        check(pd.read_parquet(path).equals(rows), 'Parquet footer 不影響原特徵欄位與資料')
+        meta = market.read_reference_metadata(path, {'asof': '2026-12-02'})
+        check(market.reference_coverage_label(meta) == '個股資料日 2026-12-01 至 2026-12-02', '新基準池明示最早與最新資料日')
+        check(market.read_reference_metadata(path, {'asof': '2026-12-03'}) == {'asof': '2026-12-03'}, 'Parquet 與側車不同批次就不採用最早日')
+        market.write_reference(path, rows, earliest='2026-12-03', latest='2026-12-02')
+        check(market.read_reference_metadata(path, {'asof': '2026-12-02'}) == {'asof': '2026-12-02'}, '錯誤的日期範圍不顯示')
+    check('最早日期未記錄' in market.reference_coverage_label({'asof': '2026-12-02'}), '舊基準池不誤稱每檔都到同日')
+
 
 def test_reference_paths():
     us, tw = market.ref_files('US', ROOT), market.ref_files('TW', ROOT)
