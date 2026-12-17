@@ -58,6 +58,7 @@ def _run(mod, tickers, fail, d, market='tw'):
         if tk in fail: raise OSError('no network')
         fixture = data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))
         fixture['date'] -= pd.Timedelta(days=tickers.index(tk))
+        fixture['time'] = fixture['date'].dt.strftime('%Y-%m-%d')
         return fixture
     old, oldT, oldS = data.fetch_yahoo, mod.TICKERS_TW, mod.time.sleep; data.fetch_yahoo = fake; mod.TICKERS_TW = tickers; mod.time.sleep = lambda s: None
     out = Path(d) / 'o.parquet'; code = None
