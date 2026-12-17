@@ -56,7 +56,7 @@ if ref is None:
 
 # ── 側邊欄 ──
 with st.sidebar:
-    tk = data.normalize_ticker(st.text_input("股票代號", query_ticker()))
+    tk = data.normalize_ticker(st.text_input("股票代號", query_ticker(), key="quote-ticker"))
     if tk is None:
         st.error("請輸入有效的股票代號，例如 2330.TW、AAPL 或 ^TWII。")
         st.stop()
