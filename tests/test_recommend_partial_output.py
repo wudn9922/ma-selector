@@ -1,4 +1,6 @@
 """Partial watch runs never prune or leave a truncated index; all fake data."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -31,12 +33,14 @@ def test_partial():
         corrupted.write_text('{')
         shape=out/'AMD.json'
         shape.write_text('{"ranges":[],"asof":"2026-11-30"}')
-        with patch.object(br,'ProcessPoolExecutor',Pool):
+        log=io.StringIO()
+        with patch.object(br,'ProcessPoolExecutor',Pool), contextlib.redirect_stdout(log):
             br.main(['--tickers','AAPL','MSFT','NVDA','--limit','1','--out',d,'--workers','1'])
         indexed=json.loads((out/'index.json').read_text())
         assert [row['ticker'] for row in indexed['symbols']] == ['AAPL','MSFT']
         assert [row['fresh'] for row in indexed['symbols']] == [True,False]
-        assert {row['ticker'] for row in indexed['failed']} == {'AMD','NVDA'}
+        assert indexed['failed'] == [], 'existing files must not inflate this run failure count'
+        assert all(f'{ticker} 舊檔未納入索引' in log.getvalue() for ticker in ('AMD','NVDA'))
         assert indexed['requested'] == 1 and indexed['updated'] == 1
         assert corrupted.read_text() == '{' and shape.exists() and ok.exists()
 

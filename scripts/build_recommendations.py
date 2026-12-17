@@ -158,6 +158,7 @@ def main(argv=None):
         for f in out.glob('*.json'):                                   # 不在清單內的舊檔刪掉（index.json 除外）
             if f.name != 'index.json' and f.stem not in keep: f.unlink()
     symbols = []
+    invalid_existing = 0
     indexed = set(tks)
     if a.limit is not None:
         indexed.update(f.stem for f in out.glob('*.json') if f.name != 'index.json' and SAFE.fullmatch(f.stem))
@@ -178,8 +179,8 @@ def main(argv=None):
                            held={g['key']: g.get('held') for g in r['ranges']})
             symbols.append(summary)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            errors.setdefault(tk, '既有建議 JSON 無法讀取或格式不符；保留原檔')
-            print(f'{tk} 舊檔未納入索引：格式或讀取失敗', flush=True)
+            invalid_existing += 1
+            print(f'{tk} 舊檔未納入索引：格式或讀取失敗；保留原檔', flush=True)
     asof = lambda name: json.loads((ROOT / 'data' / name).read_text()).get('asof') if (ROOT / 'data' / name).exists() else None
     index = dict(version=VERSION, kind='SMA', generatedAt=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), referenceAsof=asof('reference.json'), referenceAsofTW=asof('reference_tw.json'),
                  referenceV2Asof=asof('reference_v2.json'), costPct={m: round(c * 100, 4) for m, c in market.COSTS.items()}, scoring=scoring_id(), hystPoints=HYST_POINTS,
@@ -195,6 +196,6 @@ def main(argv=None):
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
-    print(f'寫入 {out}：更新 {len(results)}、沿用舊檔 {len(symbols) - len(results)}、失敗 {len(errors)}（{time.time() - t0:.0f}s）')
+    print(f'寫入 {out}：更新 {len(results)}、沿用舊檔 {len(symbols) - len(results)}、本輪失敗 {len(errors)}、略過舊壞檔 {invalid_existing}（{time.time() - t0:.0f}s）')
 
 if __name__ == '__main__': main()
