@@ -25,4 +25,4 @@ jobs:
         run: |
           git config user.name "github-actions"; git config user.email "actions@github.com"
           git add experiments
-          git diff --cached --quiet || (git commit -m "Final selection rule diagnostic (gap=15, read-only)" && git pull --rebase -q origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}")
+          git diff --cached --quiet || (git commit -m "Final selection rule diagnostic (gap=15, read-only)" && bash scripts/push_generated_commit.sh "${GITHUB_REF_NAME}")

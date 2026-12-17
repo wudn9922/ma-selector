@@ -42,4 +42,4 @@ jobs:
           git config user.name "github-actions"; git config user.email "actions@github.com"
           git rm -q -r --ignore-unmatch regression/report.md
           git add regression
-          git diff --cached --quiet || (git commit -m "Regression report (frozen old-vs-new)" && git pull --rebase -q origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}")
+          git diff --cached --quiet || (git commit -m "Regression report (frozen old-vs-new)" && bash scripts/push_generated_commit.sh "${GITHUB_REF_NAME}")

@@ -25,4 +25,4 @@ jobs:
         run: |
           git config user.name "github-actions"; git config user.email "actions@github.com"
           git add experiments/selector_v2/diag
-          git diff --cached --quiet || (git commit -m "Selector v2 diagnosis" && git pull --rebase -q origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}")
+          git diff --cached --quiet || (git commit -m "Selector v2 diagnosis" && bash scripts/push_generated_commit.sh "${GITHUB_REF_NAME}")
