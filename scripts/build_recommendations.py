@@ -10,7 +10,7 @@ hysteresis：讀 --out 裡該檔現有的 <ticker>.json 當 prev（讀不了就�
 分批（全市場約 7,000 檔時用）：--shard K/N 只重算 crc32(代號) % N == K 的股票，再加上還沒有輸出檔的股票（最多 --max-missing 檔，-1＝全部）；
 其餘股票沿用現有檔案，index.json 仍列出清單內所有有檔案的股票。每月輪一個 K → 每檔每 N 個月更新一次。
 --tickers-file：一行一個代號（# 開頭與空行略過）；--no-prune：不刪除清單外的舊檔（清單不完整時用）。"""
-import argparse, datetime as dt, json, os, re, sys, time, zlib
+import argparse, datetime as dt, json, os, re, sys, tempfile, time, zlib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import pandas as pd
@@ -123,7 +123,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(); ap.add_argument('--tickers', nargs='*'); ap.add_argument('--from-dir'); ap.add_argument('--out', default='out/recommendations')
     ap.add_argument('--bars-dir'); ap.add_argument('--workers', type=int, default=os.cpu_count() or 1); ap.add_argument('--limit', type=int); ap.add_argument('--min-success', type=float, default=0.5)
     ap.add_argument('--tickers-file'); ap.add_argument('--shard'); ap.add_argument('--max-missing', type=int, default=-1); ap.add_argument('--no-prune', action='store_true')
-    a = ap.parse_args(argv); tks = tickers_from(a)
+    a = ap.parse_args(argv)
+    if a.limit is not None:
+        if a.limit < 1:
+            ap.error('--limit 必須大於 0')
+        a.no_prune = True  # a partial run can never delete output or drop valid indexed symbols
+    tks = tickers_from(a)
     if not tks: sys.exit('沒有股票清單（--tickers、--tickers-file 或 --from-dir）')
     out = Path(a.out)
     today = dt.datetime.now(dt.timezone.utc).date()
@@ -153,19 +158,44 @@ def main(argv=None):
         for f in out.glob('*.json'):                                   # 不在清單內的舊檔刪掉（index.json 除外）
             if f.name != 'index.json' and f.stem not in keep: f.unlink()
     symbols = []
-    for tk in tks:                                                     # 失敗的股票沿用上一次的檔案（若有）
+    invalid_existing = 0
+    indexed = set(tks)
+    if a.limit is not None:
+        indexed.update(f.stem for f in out.glob('*.json') if f.name != 'index.json' and SAFE.fullmatch(f.stem))
+    for tk in sorted(indexed):
         f = out / f'{tk}.json'
-        if not f.exists(): continue
-        r = json.loads(f.read_text())   # 沿用的舊檔可能是舊版本，沒有的欄位用 .get（None）
-        symbols.append(dict(ticker=tk, asof=r['asof'], final={g['key']: g['final'] for g in r['ranges']}, fresh=tk in results, market=r.get('market') or market.market_of(tk), referencePool=r.get('referencePool'),
-                            unsuitable={g['key']: g.get('unsuitable') for g in r['ranges']}, held={g['key']: g.get('held') for g in r['ranges']}))
+        if not f.exists():
+            continue
+        try:
+            r = json.loads(f.read_text())
+            if not isinstance(r, dict) or not isinstance(r['ranges'], list) or not r['ranges']:
+                raise ValueError('recommendation shape')
+            dt.date.fromisoformat(r['asof'])
+            # Legacy outputs may omit held/unsuitable/referencePool, but not dates and ranges.
+            summary = dict(ticker=tk, asof=r['asof'], final={g['key']: g['final'] for g in r['ranges']},
+                           fresh=tk in results, market=r.get('market') or market.market_of(tk),
+                           referencePool=r.get('referencePool'),
+                           unsuitable={g['key']: g.get('unsuitable') for g in r['ranges']},
+                           held={g['key']: g.get('held') for g in r['ranges']})
+            symbols.append(summary)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            invalid_existing += 1
+            print(f'{tk} 舊檔未納入索引：格式或讀取失敗；保留原檔', flush=True)
     asof = lambda name: json.loads((ROOT / 'data' / name).read_text()).get('asof') if (ROOT / 'data' / name).exists() else None
     index = dict(version=VERSION, kind='SMA', generatedAt=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), referenceAsof=asof('reference.json'), referenceAsofTW=asof('reference_tw.json'),
                  referenceV2Asof=asof('reference_v2.json'), costPct={m: round(c * 100, 4) for m, c in market.COSTS.items()}, scoring=scoring_id(), hystPoints=HYST_POINTS,
                  requested=len(tks), processed=len(todo), updated=len(results), refresh=batch, symbols=symbols,
                  failed=[dict(ticker=k, reason=v) for k, v in sorted(errors.items())],
                  insufficient=[record for tk, record in sorted(insufficient.items()) if a.no_prune or tk in keep])
-    (out / 'index.json').write_text(json.dumps(index, ensure_ascii=False, separators=(',', ':')))
-    print(f'寫入 {out}：更新 {len(results)}、沿用舊檔 {len(symbols) - len(results)}、失敗 {len(errors)}（{time.time() - t0:.0f}s）')
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=out, delete=False) as fp:
+            temp = Path(fp.name)
+            json.dump(index, fp, ensure_ascii=False, separators=(',', ':'))
+        temp.replace(out / 'index.json')
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    print(f'寫入 {out}：更新 {len(results)}、沿用舊檔 {len(symbols) - len(results)}、本輪失敗 {len(errors)}、略過舊壞檔 {invalid_existing}（{time.time() - t0:.0f}s）')
 
 if __name__ == '__main__': main()

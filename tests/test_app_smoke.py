@@ -102,6 +102,10 @@ aq = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); aq.query_para
 check(not aq.exception and not aq.error and aq.sidebar.text_input[0].value == '2330.TW', f'?ticker=2330.tw → 代號預填 2330.TW（{aq.sidebar.text_input[0].value}）')
 check(any('atlas/?page=chart&tf=1D&symbol=2330.TW' in m.value for m in aq.markdown), '有連回 Atlas 圖表的連結')
 aq.sidebar.text_input[0].set_value('MSFT').run(); check(aq.query_params.get('ticker') in ('MSFT', ['MSFT']), f'換代號後網址跟著更新：{aq.query_params.get("ticker")}')
+aq.sidebar.text_input[0].set_value('不是代號').run()
+check(any('請輸入有效的股票代號' in e.value for e in aq.error), '不合法的手動輸入在 fetch 前停止')
+check(aq.query_params.get('ticker') in ('MSFT', ['MSFT']), '不合法的手動輸入不改寫網址')
+
 ab = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); ab.query_params['ticker'] = '<script>'; ab.run()
 check(not ab.exception and ab.sidebar.text_input[0].value == 'AAPL', '不合法的 ?ticker= → 預設 AAPL')
 # ── 實驗選線 v2（預設關閉；勾選後並列顯示；v2 基準不存在時只顯示說明）──
