@@ -9,7 +9,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: build-reference
+  group: build-reference-ema-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
