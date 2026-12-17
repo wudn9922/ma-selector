@@ -26,6 +26,32 @@ def fetch(pl, **kw):
     finally: urllib.request.urlopen = old
     return df, urls[0]
 
+def test_ticker_validation_and_encoded_path():
+    assert data.normalize_ticker(" aapl ") == "AAPL"
+    assert data.normalize_ticker("0050.tw") == "0050.TW"
+    assert data.normalize_ticker("^TWII") == "^TWII"
+    assert data.normalize_ticker("BRK-B") == "BRK-B"
+    old = urllib.request.urlopen
+    called = []
+    def fake(req, timeout=None):
+        called.append(req.full_url)
+        return FakeResp(json.dumps(payload()).encode())
+    urllib.request.urlopen = fake
+    try:
+        for ticker in ("", "not a ticker", "AAPL/TW", "É", None):
+            try:
+                data.fetch_yahoo(ticker)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("expected invalid symbol to be rejected")
+        assert called == []
+        data.fetch_yahoo("^TWII")
+        assert "/chart/%5ETWII?" in called[0]
+    finally:
+        urllib.request.urlopen = old
+
+
 def legacy(pl):
     """改動前的 fetch_yahoo 主體（逐字）"""
     res = pl["chart"]["result"][0]; q, off = res["indicators"]["quote"][0], res["meta"].get("gmtoffset", 0)

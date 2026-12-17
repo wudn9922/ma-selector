@@ -1,5 +1,5 @@
 """趨勢分界均線選參數 — Streamlit 網頁第一版"""
-import datetime as dt, json, os, re
+import datetime as dt, json, os
 from urllib.parse import quote
 from pathlib import Path
 import numpy as np, pandas as pd, streamlit as st
@@ -12,8 +12,7 @@ st.set_page_config(page_title="均線選參數", layout="wide")
 ROOT = Path(__file__).parent
 ATLAS_CHART = "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol="   # Atlas 圖表（my-stock-screener 的 GitHub Pages）
 def query_ticker():   # 網址 ?ticker=2330.TW（Atlas「在 ma-selector 查看詳情」連過來）；不合法就用 AAPL
-    q = str(st.query_params.get("ticker", "")).strip().upper()
-    return q if re.fullmatch(r"[A-Z0-9^][A-Z0-9.\-]{0,31}", q) else "AAPL"
+    return data.normalize_ticker(st.query_params.get("ticker", "")) or "AAPL"
 def ref_path(kind, mkt='US'):   # SMA：data/reference.parquet；EMA：data/reference_ema.parquet（環境變數 MA_SELECTOR_REF_EMA 可覆寫，測試用；沒有台股 EMA 池，所有市場共用）；V2（實驗選線 v2）：data/reference_v2.parquet（MA_SELECTOR_REF_V2 可覆寫，測試用）
     # 台股（mkt='TW'）的 SMA／V2：data/reference_tw(_v2).parquet 存在就用，否則退回上面的美股檔（core/market.py::pick_pool）
     _p, sma, v2, _p2 = market.pick_pool(mkt, ROOT)
@@ -57,7 +56,10 @@ if ref is None:
 
 # ── 側邊欄 ──
 with st.sidebar:
-    tk = st.text_input("股票代號", query_ticker()).strip().upper()
+    tk = data.normalize_ticker(st.text_input("股票代號", query_ticker()))
+    if tk is None:
+        st.error("請輸入有效的股票代號，例如 2330.TW、AAPL 或 ^TWII。")
+        st.stop()
     MKT = market.market_of(tk); COST = market.COSTS[MKT]; POOL = market.pick_pool(MKT, ROOT)[0]   # 市場 → 回測來回成本、SMA 基準池（台股池不存在就是 'US'）
     if POOL == 'TW': ref, meta = load_ref('SMA', 'TW')
     kind_choice = st.radio("均線類型", ["SMA", "EMA", "SMA＋EMA 並列"], index=0, horizontal=True,
@@ -116,7 +118,7 @@ if 'SMA' in KINDS:
         if _r2 is not None: SC2Y = calc_score2y(tk, last, N, data_key, ws_key, reference_key(ref_path('V2', MKT)), M['SMA'], _r2, ws)
     except Exception: SC2Y = None
 if tk and st.query_params.get("ticker") != tk: st.query_params["ticker"] = tk   # 網址跟著代號，方便分享
-st.markdown(f"**{tk}**　<span style='font-size:0.85rem;color:gray'>資料到 {last}（{N} 根）</span>　[在 Atlas 看圖表 ↗]({ATLAS_CHART}{quote(tk)})", unsafe_allow_html=True)
+st.markdown(f"**{tk}**　資料到 {last}（{N} 根）　[在 Atlas 看圖表 ↗]({ATLAS_CHART}{quote(tk, safe='')})")
 st.caption(f"回測成本：每筆來回 {COST*100:.3g}%（{'台股：牌告手續費 0.1425%×2＋賣出證交稅 0.3%，不含券商折扣' if MKT == 'TW' else '美股'}）｜基準池：{'台股' if POOL == 'TW' else '美股'}"
            f"{'（找不到台股基準 data/reference_tw.parquet，退回美股基準）' if MKT == 'TW' and POOL == 'US' else ''}｜價格：{'已還原股利' if df.attrs.get('adjusted') else '未還原股利（或無法確認）'}")
 for k in KINDS:

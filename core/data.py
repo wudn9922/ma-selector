@@ -1,16 +1,35 @@
 """抓資料（fetch_v 改成回傳 DataFrame）、load、wilder_atr"""
 import datetime as dt
-import json, urllib.request
+import json, re, urllib.request
+from urllib.parse import quote, urlencode
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import numpy as np, pandas as pd
 
+_TICKER = re.compile(r"[A-Z0-9^][A-Z0-9.\-]{0,31}", re.ASCII)
+
+
+def normalize_ticker(value):
+    """One allowlist for text input, deep links and Yahoo's symbol path."""
+    if not isinstance(value, str) or not value.strip().isascii():
+        return None
+    ticker = value.strip().upper()
+    return ticker if _TICKER.fullmatch(ticker) else None
+
+
 def fetch_yahoo(tk, rng="5y", adjust=True, *, completed_at=None):
     """抓 Yahoo 日線。adjust=True（預設）→ 用 adjclose/close 還原股利（價格已含拆股還原，這裡補除息），volume 不動；
     adjclose 缺漏／長度不符／壞值 → 不還原照常回傳。結果記在 df.attrs['adjusted']。adjust=False → 與舊版逐位元組相同（凍結證據腳本用）"""
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{tk}?range={rng}&interval=1d" + ("&events=div%2Csplits" if adjust else "")
+    tk = normalize_ticker(tk)
+    if tk is None:
+        raise ValueError("Invalid ticker symbol")
+    params = {"range": rng, "interval": "1d"}
+    if adjust:
+        params["events"] = "div,splits"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(tk, safe='')}?{urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    res = json.load(urllib.request.urlopen(req, timeout=30))["chart"]["result"][0]
+    with urllib.request.urlopen(req, timeout=30) as response:
+        res = json.load(response)["chart"]["result"][0]
     return parse_chart(completed_chart(res, tk, completed_at) if completed_at is not None else res, adjust)
 
 def reference_timezone(ticker):
