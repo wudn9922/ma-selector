@@ -203,6 +203,9 @@ check(len(cost_input(a_tw)) == 1 and abs(cost_input(a_tw)[0].value - 0.585) < 1e
 dtw = data.normalize(synth(int(hashlib.md5('2330.TW'.encode()).hexdigest(), 16) % 10000))
 Rtw = sel.select(dtw, score.score_table(metrics.compute_metrics(dtw), pd.read_parquet(ROOT / 'data' / ('reference_tw.parquet' if has_tw else 'reference.parquet'))), cost=market.COSTS['TW'])
 check(any(f"最後選擇：SMA{Rtw['短期']['final']}" in m.value for m in a_tw.markdown), f"台股：選擇用台股成本計算（短期 SMA{Rtw['短期']['final']}）")
+a_etf = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a_etf.query_params['ticker'] = '0050.TW'; a_etf.run()
+check(not a_etf.exception and any('每筆來回 0.385%' in v and '證交稅 0.1%' in v for v in cap_line(a_etf)), '已核對的台股 ETF：說明及回測採 0.385%')
+check(len(cost_input(a_etf)) == 1 and abs(cost_input(a_etf)[0].value - 0.385) < 1e-9, '台股 ETF 回測成本預設 0.385%')
 _orig_select = sel.select
 def _all_losing(*a, **k):
     R_ = _orig_select(*a, **k)

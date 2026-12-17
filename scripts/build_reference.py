@@ -41,7 +41,7 @@ def main(argv=None):
     if len(frames) < min_ok(len(tickers)): sys.exit(f'成功的股票只有 {len(frames)}／{len(tickers)} 檔（至少要 {min_ok(len(tickers))}），不寫檔')
     R = pd.concat(frames, ignore_index=True); Path(a.out).parent.mkdir(exist_ok=True); R.to_parquet(a.out, index=False)
     extra = ({} if a.kind == 'SMA' else dict(kind=a.kind)) | ({} if a.market == 'us' else dict(market=a.market))
-    Path(a.out).with_suffix('.json').write_text(json.dumps(dict(asof=max(asofs), tickers=used, n=len(R), **extra), ensure_ascii=False))
+    Path(a.out).with_suffix('.json').write_text(json.dumps(dict(asof=max(asofs), asofMin=min(asofs), tickers=used, n=len(R), **extra), ensure_ascii=False))
     print('寫入', a.out, R.shape)
 
 if __name__ == '__main__': main()
