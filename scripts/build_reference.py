@@ -8,6 +8,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import data, metrics, score
 from core.ma import KINDS
+from core.market import write_reference
 from core.universe import TICKERS, TICKERS_TW
 
 MIN_OK = .8      # 成功比例下限，低於就不覆蓋好檔
@@ -39,9 +40,11 @@ def main(argv=None):
         except Exception as e: print(tk, '失敗', e)
     if unadj: print('警告：以下股票 Yahoo 沒給 adjclose，未還原股利：', ' '.join(unadj))
     if len(frames) < min_ok(len(tickers)): sys.exit(f'成功的股票只有 {len(frames)}／{len(tickers)} 檔（至少要 {min_ok(len(tickers))}），不寫檔')
-    R = pd.concat(frames, ignore_index=True); Path(a.out).parent.mkdir(exist_ok=True); R.to_parquet(a.out, index=False)
+    R = pd.concat(frames, ignore_index=True)
+    Path(a.out).parent.mkdir(exist_ok=True)
+    write_reference(a.out, R, earliest=min(asofs), latest=max(asofs))
     extra = ({} if a.kind == 'SMA' else dict(kind=a.kind)) | ({} if a.market == 'us' else dict(market=a.market))
-    Path(a.out).with_suffix('.json').write_text(json.dumps(dict(asof=max(asofs), asofMin=min(asofs), tickers=used, n=len(R), **extra), ensure_ascii=False))
+    Path(a.out).with_suffix('.json').write_text(json.dumps(dict(asof=max(asofs), tickers=used, n=len(R), **extra), ensure_ascii=False))
     print('寫入', a.out, R.shape)
 
 if __name__ == '__main__': main()

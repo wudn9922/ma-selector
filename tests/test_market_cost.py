@@ -40,7 +40,16 @@ def test_known_etf_cost_and_reference_coverage():
     check(market.cost_of(' 0050.tw ') == 0.00385 and market.cost_of('006208.TW') == 0.00385, '交易所已核對的台灣股票 ETF 只加 0.1% 賣出稅')
     check(market.cost_of('2330.TW') == market.cost_of('01234.TW') == 0.00585, '一般台股或未核對的商品不猜 ETF')
     check('不可直接交易' in market.cost_note('^TWII'), '加權指數標明僅成本模擬')
-    check(market.reference_coverage_label({'asofMin': '2026-12-01', 'asof': '2026-12-02'}) == '個股資料日 2026-12-01 至 2026-12-02', '新基準池明示最早與最新資料日')
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'reference.parquet'
+        rows = pd.DataFrame({'ticker': ['AAA', 'BBB'], 'period': [20, 20]})
+        market.write_reference(path, rows, earliest='2026-12-01', latest='2026-12-02')
+        check(pd.read_parquet(path).equals(rows), 'Parquet footer 不影響原特徵欄位與資料')
+        meta = market.read_reference_metadata(path, {'asof': '2026-12-02'})
+        check(market.reference_coverage_label(meta) == '個股資料日 2026-12-01 至 2026-12-02', '新基準池明示最早與最新資料日')
+        check(market.read_reference_metadata(path, {'asof': '2026-12-03'}) == {'asof': '2026-12-03'}, 'Parquet 與側車不同批次就不採用最早日')
+        market.write_reference(path, rows, earliest='2026-12-03', latest='2026-12-02')
+        check(market.read_reference_metadata(path, {'asof': '2026-12-02'}) == {'asof': '2026-12-02'}, '錯誤的日期範圍不顯示')
     check('最早日期未記錄' in market.reference_coverage_label({'asof': '2026-12-02'}), '舊基準池不誤稱每檔都到同日')
 
 

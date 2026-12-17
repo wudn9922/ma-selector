@@ -27,7 +27,9 @@ def fetch(tk, day): return data.fetch_yahoo(tk)          # day 只當 cache key�
 def calc_metrics(tk, last, n, data_key, kind, _df): return metrics.compute_metrics(_df, kind=kind)
 @st.cache_data
 def _read_ref(path, mtime):   # path、mtime 只當 cache key：檔案換了就重讀
-    f = Path(path); meta = f.with_suffix('.json'); return pd.read_parquet(f), (json.loads(meta.read_text()) if meta.exists() else {})
+    f = Path(path); meta = f.with_suffix('.json')
+    sidecar = json.loads(meta.read_text()) if meta.exists() else {}
+    return pd.read_parquet(f), market.read_reference_metadata(f, sidecar)
 def load_ref(kind, mkt='US'):
     f = ref_path(kind, mkt)
     if not f.exists(): return None, None
