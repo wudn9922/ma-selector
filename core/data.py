@@ -1,14 +1,81 @@
 """抓資料（fetch_v 改成回傳 DataFrame）、load、wilder_atr"""
+import datetime as dt
 import json, urllib.request
+from pathlib import Path
+from zoneinfo import ZoneInfo
 import numpy as np, pandas as pd
 
-def fetch_yahoo(tk, rng="5y", adjust=True):
+def fetch_yahoo(tk, rng="5y", adjust=True, *, completed_at=None):
     """抓 Yahoo 日線。adjust=True（預設）→ 用 adjclose/close 還原股利（價格已含拆股還原，這裡補除息），volume 不動；
     adjclose 缺漏／長度不符／壞值 → 不還原照常回傳。結果記在 df.attrs['adjusted']。adjust=False → 與舊版逐位元組相同（凍結證據腳本用）"""
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{tk}?range={rng}&interval=1d" + ("&events=div%2Csplits" if adjust else "")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     res = json.load(urllib.request.urlopen(req, timeout=30))["chart"]["result"][0]
-    return parse_chart(res, adjust)
+    return parse_chart(completed_chart(res, tk, completed_at) if completed_at is not None else res, adjust)
+
+def reference_timezone(ticker):
+    from core.market import market_of
+    return ZoneInfo("Asia/Taipei" if market_of(ticker) == "TW" else "America/New_York")
+
+
+def completed_chart(res, ticker, now):
+    """Trim an incomplete tail before it can affect prices, adjustments or cache."""
+    if now.tzinfo is None:
+        raise ValueError("Reference cutoff must be timezone-aware")
+    zone = reference_timezone(ticker)
+    local = now.astimezone(zone)
+    today = local.date()
+    cutoff = today - dt.timedelta(days=1)
+    meta = res["meta"]
+    try:
+        period = meta["currentTradingPeriod"]["regular"]
+        end = dt.datetime.fromtimestamp(period["end"], zone)
+        start = dt.datetime.fromtimestamp(period["start"], zone)
+        quote_time = dt.datetime.fromtimestamp(meta["regularMarketTime"], zone)
+        if (
+            meta.get("exchangeTimezoneName") == zone.key
+            and today.weekday() < 5
+            and start.date() == end.date() == quote_time.date() == today
+            and dt.timedelta(hours=3) <= end - start <= dt.timedelta(hours=8)
+            and local >= end + dt.timedelta(minutes=5)
+            and end - dt.timedelta(minutes=1) <= quote_time <= local
+        ):
+            cutoff = today
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        pass
+    timestamps = res["timestamp"]
+    keep = [i for i, stamp in enumerate(timestamps)
+            if dt.datetime.fromtimestamp(stamp, zone).date() <= cutoff]
+    indicators = {
+        key: [{field: [values[i] for i in keep]
+               if isinstance(values, list) and len(values) == len(timestamps) else values
+               for field, values in record.items()} for record in records]
+        if key in {"quote", "adjclose"} and isinstance(records, list)
+        and all(isinstance(record, dict) for record in records) else records
+        for key, records in res["indicators"].items()
+    }
+    return {**res, "timestamp": [timestamps[i] for i in keep], "indicators": indicators}
+
+
+def reference_bars(path, ticker, asof, now):
+    """Only the completed-reference cache may carry this session's rows."""
+    path = Path(path)
+    completed = path.with_suffix(".completed.csv")
+    today = now.astimezone(reference_timezone(ticker)).date()
+    if completed.is_file():
+        cutoff = min(today, dt.date.fromisoformat(asof)) if asof else today
+        return load(completed, cutoff), False
+    if path.is_file():
+        # Old caches don't say whether their current-day bar was complete.
+        cutoff = today - dt.timedelta(days=1)
+        if asof:
+            cutoff = min(cutoff, dt.date.fromisoformat(asof))
+        return load(path, cutoff), False
+    frame = fetch_yahoo(ticker, completed_at=now)
+    # This is a disposable, distinct cache, not the reference data output.
+    frame.drop(columns="date").to_csv(completed, index=False)
+    return normalize(frame, asof), True
+
 
 def parse_chart(res, adjust=True):
     """chart result（dict）→ DataFrame；不做網路。分開寫是為了能用合成 payload 測試"""

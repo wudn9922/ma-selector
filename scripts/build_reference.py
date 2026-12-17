@@ -2,6 +2,7 @@
 用法：python scripts/build_reference.py [--asof 2026-09-24] [--data-dir data_v] [--kind SMA|EMA] [--market us|tw]
 每月更新一次（.github/workflows/build_reference.yml 可自動跑）；--kind EMA 寫 data/reference_ema.parquet／.json（build_reference_ema.yml）
 --market tw：台股池（TICKERS_TW 100 檔）寫 data/reference_tw.parquet／.json（build_reference_tw.yml）；成功的股票不到 80% 就不寫檔（exit 1）"""
+import datetime as dt
 import argparse, json, math, sys, time
 from pathlib import Path
 import pandas as pd
@@ -25,14 +26,14 @@ def min_ok(n): return math.ceil(MIN_OK * n)
 def main(argv=None):
     ap = argparse.ArgumentParser(); ap.add_argument('--asof'); ap.add_argument('--data-dir', default='data_v'); ap.add_argument('--out'); ap.add_argument('--kind', choices=KINDS, default='SMA'); ap.add_argument('--market', choices=('us', 'tw'), default='us')
     a = ap.parse_args(argv); tickers, a.out = resolve(a.market, a.kind, a.out); cache = Path(a.data_dir); cache.mkdir(exist_ok=True); frames, used, asofs, unadj = [], [], [], []
+    build_at = dt.datetime.now(dt.timezone.utc)
     for tk in tickers:
         f = cache / f'{tk}.csv'
         try:
-            if f.exists(): df = data.load(f, a.asof)
-            else:
-                df = data.fetch_yahoo(tk); df.drop(columns='date').to_csv(f, index=False); time.sleep(0.4)
+            df, fetched = data.reference_bars(f, tk, a.asof, build_at)
+            if fetched:
+                time.sleep(0.4)
                 if not df.attrs.get('adjusted'): unadj.append(tk)
-                df = data.normalize(df, a.asof)
             if len(df) < 900: print(tk, '資料太短，略過', len(df)); continue
             M = metrics.compute_metrics(df, kind=a.kind); F = score.make_features(M); F.insert(0, 'ticker', tk); frames.append(F); used.append(tk); asofs.append(str(df.date.iloc[-1].date()))
             print(tk, len(df), flush=True)
