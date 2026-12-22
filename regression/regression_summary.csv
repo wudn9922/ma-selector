@@ -3,12 +3,12 @@ candidate_hit_rate,long_cand,1,1,0,0,0,0,0,0,0.0,0.0
 candidate_hit_rate,long_final,1,1,0,0,0,0,0,0,0.0,0.0
 candidate_hit_rate,short_cand,1,1,0,0,0,0,0,0,0.0,0.0
 candidate_hit_rate,short_final,1,1,0,0,0,0,0,0,0.0,0.0
-candidate_set,cand_分數,960,960,0,0,0,0,0,0,0.0,0.0
-candidate_set,cand_回測平均,960,960,0,0,0,0,0,0,0.0,0.0
-candidate_set,cand_簡單回撤,960,960,0,0,0,0,0,0,0.0,0.0
-candidate_set,cand_簡單報酬,960,960,0,0,0,0,0,0,0.0,0.0
-candidate_set,cand_複雜回撤,960,960,0,0,0,0,0,0,0.0,0.0
-candidate_set,cand_複雜報酬,960,960,0,0,0,0,0,0,0.0,0.0
+candidate_set,cand_分數,961,961,0,0,0,0,0,0,0.0,0.0
+candidate_set,cand_回測平均,961,961,0,0,0,0,0,0,0.0,0.0
+candidate_set,cand_簡單回撤,961,961,0,0,0,0,0,0,0.0,0.0
+candidate_set,cand_簡單報酬,961,961,0,0,0,0,0,0,0.0,0.0
+candidate_set,cand_複雜回撤,961,961,0,0,0,0,0,0,0.0,0.0
+candidate_set,cand_複雜報酬,961,961,0,0,0,0,0,0,0.0,0.0
 candidate_set,candidate_periods,249,249,0,0,0,0,0,0,0.0,0.0
 chart_data,GE_40,1,1,0,0,0,0,0,0,0.0,0.0
 chart_data,LULU_18,1,1,0,0,0,0,0,0,0.0,0.0
@@ -21,7 +21,6 @@ composite_score,分數_中,7968,7968,0,0,0,0,0,0,0.0,0.0
 composite_score,分數_短,7968,7968,0,0,0,0,0,0,0.0,0.0
 composite_score,分數_長,7968,7968,0,0,0,0,0,0,0.0,0.0
 final_selection,final_period,249,249,0,0,0,0,0,0,0.0,0.0
-historical_provenance,long_cand（±5）,1,0,0,0,0,0,0,1,0.0,0.0
 historical_provenance,pairs（平滑結構分數，主口徑）,1,0,0,0,0,0,0,1,0.0,0.0
 historical_provenance,short_cand（歷史定義 ±2）,1,0,0,0,0,0,0,1,0.0,0.0
 historical_provenance,short_final（歷史定義 ±2）,1,0,0,0,0,0,0,1,0.0,0.0
