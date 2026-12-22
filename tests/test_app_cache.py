@@ -12,7 +12,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app_cache import calc_ref_bests, data_fingerprint, reference_key, ref_bests
-from core import score, score_v2, standardize
+from core import score, score_v2, short_mid, standardize
+WS_OF = {'SMA': short_mid.WS, 'V2': score.WS}   # 網頁現行用短中期合併權重；v2 用原本權重
 
 
 class AppCacheTests(unittest.TestCase):
@@ -31,12 +32,12 @@ class AppCacheTests(unittest.TestCase):
                 self.assertNotEqual(data_fingerprint(before), data_fingerprint(changed))
 
     def test_ref_bests_separates_us_and_tw_files_with_equal_mtime(self):
-        ws_key = json.dumps(score.WS, sort_keys=True)
+        ws_key = 'test-weights'
         calc_ref_bests.clear()
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 for kind, us_name, tw_name, feats, compute in (
-                    ('SMA', 'reference.parquet', 'reference_tw.parquet', score.FEATS, standardize.ref_stock_bests),
+                    ('SMA', 'reference.parquet', 'reference_tw.parquet', score.FEATS, short_mid.ref_stock_bests),
                     ('V2', 'reference_v2.parquet', 'reference_tw_v2.parquet', score_v2.FEATS_V2, standardize.ref_stock_bests_v2),
                 ):
                     with self.subTest(kind=kind):
@@ -50,9 +51,9 @@ class AppCacheTests(unittest.TestCase):
                             os.utime(path, ns=(1_700_000_000_000_000_000,) * 2)
                         self.assertEqual(paths[0].stat().st_mtime_ns, paths[1].stat().st_mtime_ns)
                         self.assertNotEqual(reference_key(paths[0]), reference_key(paths[1]))
-                        results = [ref_bests(kind, path, frame, score.WS, ws_key) for path, frame in zip(paths, frames)]
+                        results = [ref_bests(kind, path, frame, WS_OF[kind], ws_key) for path, frame in zip(paths, frames)]
                         for actual, frame in zip(results, frames):
-                            pd.testing.assert_frame_equal(actual, compute(frame, score.WS))
+                            pd.testing.assert_frame_equal(actual, compute(frame, WS_OF[kind]))
                         self.assertNotEqual(results[0].ticker.tolist(), results[1].ticker.tolist())
                         self.assertFalse(results[0].drop(columns='ticker').equals(results[1].drop(columns='ticker')))
                         # An update one nanosecond later must invalidate the same file's cache.
@@ -61,7 +62,7 @@ class AppCacheTests(unittest.TestCase):
                         newer.to_parquet(paths[1])
                         os.utime(paths[1], ns=(1_700_000_000_000_000_001,) * 2)
                         self.assertNotEqual(old_key, reference_key(paths[1]))
-                        pd.testing.assert_frame_equal(ref_bests(kind, paths[1], newer, score.WS, ws_key), compute(newer, score.WS))
+                        pd.testing.assert_frame_equal(ref_bests(kind, paths[1], newer, WS_OF[kind], ws_key), compute(newer, WS_OF[kind]))
         finally:
             calc_ref_bests.clear()
 

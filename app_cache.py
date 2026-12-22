@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from core import standardize
+from core import short_mid, standardize
 
 
 def data_fingerprint(df):
@@ -21,7 +21,8 @@ def reference_key(path):
 @st.cache_data(show_spinner="基準股票的區間最高分計算中…")
 def calc_ref_bests(kind, ref_key, ws_key, _ref, _ws):
     # 路徑區分同 mtime 的台美基準；kind 與權重也各自區分快取。
-    return standardize.ref_stock_bests_v2(_ref, _ws) if kind == 'V2' else standardize.ref_stock_bests(_ref, _ws)
+    # V2＝實驗選線 v2；其餘（SMA／EMA）＝網頁現行的短中期＋長期。
+    return standardize.ref_stock_bests_v2(_ref, _ws) if kind == 'V2' else short_mid.ref_stock_bests(_ref, _ws)
 
 
 def ref_bests(kind, path, ref_df, ws, ws_key):

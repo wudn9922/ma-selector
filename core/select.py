@@ -29,13 +29,13 @@ RESCUE_POINTS, RESCUE_SAR_PP = 10.0, 0.10        # STRUCTURAL_RESCUE_10PT_10PP�
 
 def smooth(s): return np.convolve(np.r_[s[0], s, s[-1]], np.ones(3) / 3, 'valid')
 
-def smoothed_scores(S, smooth_mode=SMOOTH_MODE):
+def smoothed_scores(S, smooth_mode=SMOOTH_MODE, ranges=RANGES):
     """→ (periods, 平滑後分數)。'range'：短／中／長各自平滑（分數是分段公式，不跨區間混合）；'whole'：15–110 整條（舊版）"""
     S = S.sort_values('period'); P = S['period'].to_numpy(); s = S['分數'].to_numpy()
     if smooth_mode == 'whole': return P, smooth(s)
     if smooth_mode not in SMOOTH_MODES: raise ValueError(f'smooth_mode 必須是 {SMOOTH_MODES}，得到 {smooth_mode!r}')
     out = np.full(len(s), np.nan)
-    for _nm, lo, hi, _W in RANGES:
+    for _nm, lo, hi, _W in ranges:
         m = (P >= lo) & (P <= hi)
         if m.any(): out[m] = smooth(s[m])
     return P, out
@@ -95,15 +95,16 @@ def structural_rescue(cands, finalists, final):
     c3 = sb['反手報酬'] >= best_sar - RESCUE_SAR_PP                                  # 反手報酬 ≥ 最佳 − 10pp
     return sb if (c1 and c2 and c3) else final
 
-def select(df, S, gap=GAP, method='sar', longonly=True, final_rule='structural', kind='SMA', smooth_mode=SMOOTH_MODE, cost=ev.COST, window_mode=WINDOW_MODE):
+def select(df, S, gap=GAP, method='sar', longonly=True, final_rule='structural', kind='SMA', smooth_mode=SMOOTH_MODE, cost=ev.COST, window_mode=WINDOW_MODE, ranges=RANGES):
+    # ranges：分段（預設＝原本三段）；短中期合併見 core/short_mid.py
     # kind 只換均線序列（SMA／EMA），規則 B 與短期 rescue 兩種都一樣；smooth_mode 見 smoothed_scores
     # cost＝每筆來回成本（比例），同時用在只做多回測與反手回測；預設 0.1%＝舊行為（各市場的成本見 core/market.py）。成本只改報酬，不改分數、候選
     if window_mode not in WINDOW_MODES: raise ValueError(f'window_mode must be one of {WINDOW_MODES}')
     skw = {} if cost == ev.COST else dict(cost=cost)   # 預設成本不傳給 sar_stats（與既有呼叫／monkeypatch 完全相容）
     if window_mode != WINDOW_MODE: skw['window_mode'] = window_mode
     O, H, L, C, V = (df[k].to_numpy(float) for k in ('open', 'high', 'low', 'close', 'volume')); atr = wilder_atr(df); N = len(C)
-    P, Ss = smoothed_scores(S, smooth_mode); out = {}
-    for nm, lo, hi, W in RANGES:
+    P, Ss = smoothed_scores(S, smooth_mode) if ranges is RANGES else smoothed_scores(S, smooth_mode, ranges); out = {}
+    for nm, lo, hi, W in ranges:
         m = (P >= lo) & (P <= hi); pm, sm = P[m], Ss[m]
         order = np.argsort(-sm); best = sm[order[0]]; cands = []
         for i in order:
@@ -122,7 +123,7 @@ def select(df, S, gap=GAP, method='sar', longonly=True, final_rule='structural',
         finalists = [c for c in cands if c['回測平均'] >= bestbt - SAR_PP]
         if method == 'sar' and final_rule == 'structural': final = min(finalists, key=lambda c: (-c['結構分'], c['均線']))   # 規則 B：結構分數最高；完全相同才取較短
         else: final = min(finalists, key=lambda c: c['均線'])                                                            # 舊規則：取最小均線
-        if method == 'sar' and final_rule == 'structural' and nm == '短期': final = structural_rescue(cands, finalists, final)   # 只有短期：STRUCTURAL_RESCUE_10PT_10PP
+        if method == 'sar' and final_rule == 'structural' and nm in ('短期', '短中期'): final = structural_rescue(cands, finalists, final)   # 只有短期（含合併後的短中期）：STRUCTURAL_RESCUE_10PT_10PP
         out[nm] = dict(final=final['均線'], cands=cands, best=round(float(best), 1))
     return out
 

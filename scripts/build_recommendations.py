@@ -15,7 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import data, standardize, market
+from core import data, standardize, market, short_mid
 from core.recommend import recommend, VERSION, HYST_POINTS, scoring_id
 ROOT = Path(__file__).resolve().parents[1]; SAFE = re.compile(r'^[A-Z0-9][A-Z0-9.\-]{0,31}$')
 INSUFFICIENT_COOLDOWN_DAYS = 90
@@ -26,7 +26,8 @@ def _load(path, v2, pool):
     if not f.exists(): return None
     ref = pd.read_parquet(f)
     return dict(pool=pool, ref=ref, meta=json.loads(f.with_suffix('.json').read_text()) if f.with_suffix('.json').exists() else {},
-                bests=standardize.ref_stock_bests_v2(ref) if v2 else standardize.ref_stock_bests(ref))   # 股票層級排名用：基準每檔的區間最高分
+                bests=standardize.ref_stock_bests_v2(ref) if v2 else standardize.ref_stock_bests(ref),
+                bests_sm=None if v2 else short_mid.ref_stock_bests(ref))   # 股票層級排名用：基準每檔的區間最高分
 
 def _init(bars_dir, out_dir=None):
     global _POOLS, _BARS, _OUT
@@ -55,7 +56,7 @@ def work(tk):
     try:
         sma, v2 = _POOLS[market.market_of(tk)]
         bars = _bars(tk)
-        r = recommend(bars, sma['ref'], tk, reference_asof=sma['meta'].get('asof'), ref_bests=sma['bests'], ref_v2=v2 and v2['ref'], ref_bests_v2=v2 and v2['bests'],
+        r = recommend(bars, sma['ref'], tk, reference_asof=sma['meta'].get('asof'), ref_bests=sma['bests'], ref_bests_sm=sma['bests_sm'], ref_v2=v2 and v2['ref'], ref_bests_v2=v2 and v2['bests'],
                       prev=_prev(tk), ref_pool=sma['pool'], ref_pool_v2=v2 and v2['pool'])
         return tk, r, None, None if r else len(bars)
     except Exception as e: return tk, None, f'{type(e).__name__}: {e}'[:200], None
@@ -177,6 +178,8 @@ def main(argv=None):
                            referencePool=r.get('referencePool'),
                            unsuitable={g['key']: g.get('unsuitable') for g in r['ranges']},
                            held={g['key']: g.get('held') for g in r['ranges']})
+            sm = r.get('shortMedium')                               # VERSION 4；沿用的舊檔沒有這個區塊
+            if isinstance(sm, dict): summary['shortMedium'] = {k: sm.get(k) for k in ('final', 'unsuitable', 'held')}
             symbols.append(summary)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             invalid_existing += 1
