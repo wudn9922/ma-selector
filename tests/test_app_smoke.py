@@ -5,7 +5,7 @@ import sys, hashlib
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, market, select as sel
+from core import data, market, select as sel, short_mid, usability
 data.fetch_yahoo = lambda tk: data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))   # 沙盒連不到 Yahoo
 from streamlit.testing.v1 import AppTest
 
@@ -17,16 +17,16 @@ check(not at.exception, '首次載入（預設 AAPL）沒有例外')
 check(not at.error, '沒有 st.error')
 gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]
 check(gap.value == sel.GAP == 15 and gap.min == 3 and gap.max == 30, f'gap 滑桿預設 {gap.value}、範圍 {gap.min}–{gap.max}')
-labels = [m.label for m in at.metric]; check('短期最後選擇' in labels and '長期最後選擇' in labels, f'最後選擇指標存在：{[ (m.label, m.value) for m in at.metric[2:4]]}')
-final15 = [m.value for m in at.metric if m.label == '短期最後選擇'][0]
-tables = [d for d in at.dataframe]; check(len(tables) >= 3, f'候選表（短／中／長）{len(tables)} 張')
+labels = [m.label for m in at.metric]; check('短中期最後選擇' in labels and '長期最後選擇' in labels, f'最後選擇指標存在：{[ (m.label, m.value) for m in at.metric[2:4]]}')
+final15 = [m.value for m in at.metric if m.label == '短中期最後選擇'][0]
+tables = [d for d in at.dataframe]; check(len(tables) >= 2, f'候選表（短中／長）{len(tables)} 張')
 cols = list(tables[0].value.columns); check('反手報酬(選參數)' in cols and '只做多簡單(參考)' in cols, f'候選表欄位含反手報酬與只做多參考：{cols}')
-n15 = sum(len(t.value) for t in tables[:3])
+n15 = sum(len(t.value) for t in tables if '分數(平滑)' in t.value.columns)
 gap.set_value(3).run(); check(not at.exception, 'gap=3 重新計算沒有例外')
-n3 = sum(len(t.value) for t in at.dataframe[:3]); check(n3 <= n15, f'gap 3 的候選數 {n3} ≤ gap 15 的 {n15}')
-gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]; gap.set_value(30).run(); n30 = sum(len(t.value) for t in at.dataframe[:3]); check(n30 >= n15, f'gap 30 的候選數 {n30} ≥ gap 15 的 {n15}')
+n3 = sum(len(t.value) for t in at.dataframe if '分數(平滑)' in t.value.columns); check(n3 <= n15, f'gap 3 的候選數 {n3} ≤ gap 15 的 {n15}')
+gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]; gap.set_value(30).run(); n30 = sum(len(t.value) for t in at.dataframe if '分數(平滑)' in t.value.columns); check(n30 >= n15, f'gap 30 的候選數 {n30} ≥ gap 15 的 {n15}')
 gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]; gap.set_value(15).run()
-check([m.value for m in at.metric if m.label == '短期最後選擇'][0] == final15, '滑桿調回 15 後最後選擇回到原值')
+check([m.value for m in at.metric if m.label == '短中期最後選擇'][0] == final15, '滑桿調回 15 後最後選擇回到原值')
 # 換代號
 at.sidebar.text_input[0].set_value('MSFT').run(); check(not at.exception and not at.error, '輸入 MSFT 後沒有例外')
 check(any('MSFT' in m.value for m in at.markdown), '頁面顯示 MSFT')
@@ -39,9 +39,9 @@ at.number_input[0].set_value(20).run(); check(not at.exception, '檢視均線改
 # ── 新增功能（只新增，不取代）：欄名、原始統計展開表、進場價 radio ──
 at.sidebar.text_input[0].set_value('AAPL').run(); check(not at.exception and not at.error, '換回 AAPL 沒有例外')
 tables = [d for d in at.dataframe]; cols0 = list(tables[0].value.columns)
-check('糾結/穿插百分位(1y/2y/3y)' in cols0 and '突破' in cols0 and '二日' in cols0 and '回測' in cols0 and '雜訊' in cols0 and '快敗百分位(2y/3y)' in cols0, f'百分位欄位保留（含改名後的糾結/穿插百分位）：{cols0}')
+check('糾結/穿插百分位(1y/2y/3y)' in cols0 and '突破' in cols0 and '二日' in cols0 and '回測' in cols0 and '雜訊' in cols0 and '快敗百分位(1y/2y/3y)' in cols0, f'百分位欄位保留（含改名後的糾結/穿插百分位）：{cols0}')
 check('穿插(短/中/長)' not in cols0 and '反手報酬(選參數)' in cols0 and '只做多簡單(參考)' in cols0 and '只做多複雜(參考)' in cols0, '舊欄名只改名、沒有刪掉其他欄')
-raws = [t for t in tables if '突破成功率' in t.value.columns]; check(len(raws) == 3, f'短／中／長各有一張原始機率／比率表（{len(raws)} 張）')
+raws = [t for t in tables if '突破成功率' in t.value.columns]; check(len(raws) == 2, f'短中／長各有一張原始機率／比率表（{len(raws)} 張）')
 rc = list(raws[0].value.columns); check(all(k in rc for k in ('均線', '突破成功率', '二日成功率', '回測成功率', '假突破比例', '糾結次數/年(1y/2y/3y)', '穿插日/年(1y/2y/3y)', '快敗率(1y/2y/3y)')), f'原始表欄位：{rc}')
 check(any('n=' in str(v) or 'n=0' in str(v) for v in raws[0].value['突破成功率']), '成功率附 n')
 check(any('不是發生機率' in c.value for c in at.caption), '有「percentile 不是發生機率」的說明')
@@ -60,13 +60,13 @@ def kind_radio(): return [r for r in at.sidebar.radio if r.label == '均線類�
 def mvals(label): return [m.value for m in at.metric if m.label == label]
 at = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
 check(kind_radio().value == 'SMA' and list(kind_radio().options) == ['SMA', 'EMA', 'SMA＋EMA 並列'], '均線類型預設 SMA')
-check(mvals('短期最後選擇')[0].startswith('SMA') and mvals('短期最後選擇')[0] == final15, '預設 SMA：最後選擇仍是 SMA 且與原值相同')
+check(mvals('短中期最後選擇')[0].startswith('SMA') and mvals('短中期最後選擇')[0] == final15, '預設 SMA：最後選擇仍是 SMA 且與原值相同')
 check(not any('EMA' in c.value for c in at.caption), '預設 SMA 不顯示 EMA 說明')
 os.environ['MA_SELECTOR_REF_EMA'] = str(Path(tempfile.mkdtemp()) / 'missing_reference_ema.parquet')   # 強制「沒有 EMA 基準」（不論 data/reference_ema.parquet 是否已存在）
 kind_radio().set_value('EMA').run()
 check(not at.exception, '選 EMA 但沒有 EMA 基準：沒有例外')
 check(any('找不到 EMA 基準分佈' in w.value for w in at.warning), '選 EMA 但沒有 EMA 基準：顯示警告')
-check(any(v.startswith('SMA') for v in mvals('短期最後選擇')) and not at.error, '選 EMA 但沒有 EMA 基準：退回只顯示 SMA')
+check(any(v.startswith('SMA') for v in mvals('短中期最後選擇')) and not at.error, '選 EMA 但沒有 EMA 基準：退回只顯示 SMA')
 kind_radio().set_value('SMA＋EMA 並列').run()
 check(not at.exception and any('找不到 EMA 基準分佈' in w.value for w in at.warning), '並列模式沒有 EMA 基準：警告、不當機')
 # 建一個暫時的 EMA 基準（6 檔合成股；不寫入 data/）
@@ -80,27 +80,27 @@ os.environ['MA_SELECTOR_REF_EMA'] = str(ema_ref)
 at = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
 kind_radio().set_value('EMA').run()
 check(not at.exception and not at.error and not at.warning, 'EMA 模式（有基準）沒有例外／錯誤／警告')
-check(all(v.startswith('EMA') for v in mvals('短期最後選擇') + mvals('長期最後選擇')) and len(mvals('短期最後選擇')) == 1, f'EMA 模式：最後選擇值為 EMA…：{mvals("短期最後選擇")}')
+check(all(v.startswith('EMA') for v in mvals('短中期最後選擇') + mvals('長期最後選擇')) and len(mvals('短中期最後選擇')) == 1, f'EMA 模式：最後選擇值為 EMA…：{mvals("短中期最後選擇")}')
 check(any('實驗性質' in c.value for c in at.caption), 'EMA 模式有實驗性質說明')
 check(any('EMA 基準：6 檔，個股資料日 2026-09-23 至 2026-09-24' in c.value for c in at.sidebar.caption),
       '應用讀取 Parquet 與 JSON 後顯示實際日期區間')
-tb = [d for d in at.dataframe]; check(sum('反手報酬(選參數)' in t.value.columns for t in tb) == 3 and sum('突破成功率' in t.value.columns for t in tb) == 3, f'EMA 模式：候選表 3 張、原始表 3 張（共 {len(tb)} 表）')
+tb = [d for d in at.dataframe]; check(sum('反手報酬(選參數)' in t.value.columns for t in tb) == 2 and sum('突破成功率' in t.value.columns for t in tb) == 2, f'EMA 模式：候選表 2 張、原始表 2 張（共 {len(tb)} 表）')
 check(any('EMA' in m.value and '最後選擇' in m.value for m in at.markdown), 'EMA 模式：區段標題用 EMA')
 check(any(m.value.startswith('**EMA') and '原始統計' in m.value for m in at.markdown), 'EMA 模式：判定圖頁原始統計用 EMA')
 kind_radio().set_value('SMA＋EMA 並列').run()
 check(not at.exception and not at.error and not at.warning, '並列模式沒有例外／錯誤／警告')
-check(mvals('短期最後選擇（SMA）')[0].startswith('SMA') and mvals('短期最後選擇（EMA）')[0].startswith('EMA') and mvals('長期最高分（EMA）') and mvals('股票適合度（短期最高分）（SMA）'), '並列模式：SMA 與 EMA 各一排指標')
-tb = [d for d in at.dataframe]; check(sum('反手報酬(選參數)' in t.value.columns for t in tb) == 6 and sum('突破成功率' in t.value.columns for t in tb) == 6, f'並列模式：候選表 6 張、原始表 6 張（共 {len(tb)} 表）')
+check(mvals('短中期最後選擇（SMA）')[0].startswith('SMA') and mvals('短中期最後選擇（EMA）')[0].startswith('EMA') and mvals('長期最高分（EMA）') and mvals('股票適合度（短中期最高分）（SMA）'), '並列模式：SMA 與 EMA 各一排指標')
+tb = [d for d in at.dataframe]; check(sum('反手報酬(選參數)' in t.value.columns for t in tb) == 4 and sum('突破成功率' in t.value.columns for t in tb) == 4, f'並列模式：候選表 4 張、原始表 4 張（共 {len(tb)} 表）')
 check(any(m.value.strip() == '#### SMA' or 'SMA' == m.value.strip('# ') for m in at.markdown) and any('EMA（實驗）' in m.value for m in at.markdown), '並列模式：有 SMA／EMA 小標題')
 vk = [r for r in at.sidebar.radio if r.label == '檢視均線類型']; check(len(vk) == 1 and list(vk[0].options) == ['SMA', 'EMA'] and vk[0].value == 'SMA', '並列模式有「檢視均線類型」radio')
 vk[0].set_value('EMA').run(); check(not at.exception and not at.error, '檢視均線類型改 EMA 沒有例外')
 check(len(at.get('image')) >= 1 and any(m.value.startswith('**EMA') and '原始統計' in m.value for m in at.markdown), '檢視 EMA：判定圖與原始統計渲染')
 cand_tabs = [t.value for t in at.dataframe if '反手報酬(選參數)' in t.value.columns]
-ema_c = sorted({int(x) for t in cand_tabs[3:] for x in t['均線']}); cap_c = [c.value for c in at.sidebar.caption if c.value.startswith('候選')]
+ema_c = sorted({int(x) for t in cand_tabs[2:] for x in t['均線']}); cap_c = [c.value for c in at.sidebar.caption if c.value.startswith('候選')]
 check(cap_c and cap_c[0] == '候選：' + '、'.join(map(str, ema_c)), f'側邊欄候選為 EMA 的候選：{cap_c}')
 check(len([m for m in at.metric if m.label == '總報酬（複利）']) == 1, '檢視 EMA：回測指標存在')
 [r for r in at.radio if r.label == '策略'][0].set_value('複雜').run(); check(not at.exception, '檢視 EMA：複雜策略回測沒有例外')
-kind_radio().set_value('SMA').run(); check(not at.exception and mvals('短期最後選擇')[0].startswith('SMA'), '切回 SMA 沒有例外')
+kind_radio().set_value('SMA').run(); check(not at.exception and mvals('短中期最後選擇')[0].startswith('SMA'), '切回 SMA 沒有例外')
 # ── 網址 ?ticker=（Atlas 連過來）與「在 Atlas 看圖表」連結 ──
 aq = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); aq.query_params['ticker'] = '2330.tw'; aq.run()
 check(not aq.exception and not aq.error and aq.sidebar.text_input[0].value == '2330.TW', f'?ticker=2330.tw → 代號預填 2330.TW（{aq.sidebar.text_input[0].value}）')
@@ -130,11 +130,11 @@ v2_ref = Path(tempfile.mkdtemp()) / 'reference_v2.parquet'
 pd.concat([score_v2.make_features_v2(metrics.compute_metrics(data.normalize(synth(sd)))).assign(ticker=f'T{sd}') for sd in range(1, 7)]).to_parquet(v2_ref)
 os.environ['MA_SELECTOR_REF_V2'] = str(v2_ref)
 av = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
-C2Y = '近2年分數(參考)'; on_tables = [list(t.value.columns) for t in av.dataframe]
-check(not any(C2Y in c for c in v2_off_tables), '沒有 v2 基準：現行候選表沒有「近2年分數(參考)」欄')
-check(not av.exception and not v2_exp(av) and [[x for x in c if x != C2Y] for c in on_tables] == v2_off_tables, '有 v2 基準但沒勾：不顯示 v2、其餘不變（只多「近2年分數(參考)」欄）')
+on_tables = [list(t.value.columns) for t in av.dataframe]
+check(not any('近2年分數(參考)' in c for c in v2_off_tables + on_tables), '短中期已合併：不再需要「近2年分數(參考)」欄')
+check(not av.exception and not v2_exp(av) and on_tables == v2_off_tables, '有 v2 基準但沒勾：不顯示 v2、其餘不變')
 cand_tabs = [t.value for t in av.dataframe if '分數(平滑)' in t.value.columns]
-check(sum(C2Y in t.columns for t in cand_tabs) == 2 and C2Y not in cand_tabs[2].columns and list(cand_tabs[0].columns).index(C2Y) == list(cand_tabs[0].columns).index('分數(平滑)') + 1, '有 v2 基準：現行短期、中期候選表多「近2年分數(參考)」欄（緊接分數(平滑)），長期沒有')
+check(len(cand_tabs) == 2, '現行候選表兩張：短中期、長期')
 v2_box(av)[0].set_value(True).run()
 check(not av.exception and not av.error and not av.warning and not av.info, '勾選 v2（有基準）：沒有例外／錯誤／警告／說明')
 check(len(v2_exp(av)) == 1, '出現「實驗選線 v2（尚未驗證，僅供比較）」區塊')
@@ -146,19 +146,22 @@ check(list(mc.columns) == ['', '均線', '分數_3y', '反手報酬', '反手回
 check((sc[''] == '★ 第一條').sum() == 1 and (mc[''] == '★').sum() == 1 and str(sc['反手報酬'].iloc[0]).endswith('%'), '第一條／中期 final 有 ★，報酬為百分比格式')
 # 與直接呼叫 select_v2 比對（同一檔合成股、同一基準）
 dfa = data.normalize(synth(int(hashlib.md5('AAPL'.encode()).hexdigest(), 16) % 10000)); Ma = metrics.compute_metrics(dfa); wsd = {'短': score.WS['短'], '長': score.WS['長']}
-Ra = sel.select(dfa, score.score_table(Ma, pd.read_parquet(ROOT / 'data/reference.parquet'), wsd)); V = select_v2.select_v2(dfa, Ma, pd.read_parquet(v2_ref), ws=wsd, gap=sel.GAP, kind='SMA', long_result=Ra['長期'])
+refa = pd.read_parquet(ROOT / 'data/reference.parquet'); wsm = short_mid.WS; Ra = short_mid.select(dfa, short_mid.score_table(Ma, refa, wsm)); V = select_v2.select_v2(dfa, Ma, pd.read_parquet(v2_ref), ws=wsd, gap=sel.GAP, kind='SMA', long_result=Ra['長期'])
+R3 = sel.select(dfa, score.score_table(Ma, refa, wsd)); check(Ra['長期'] == R3['長期'], '長期選線與合併前完全相同')
 txt = ' '.join(m.value for m in av.markdown); s1, s2 = V['短期']['final1'], V['短期']['final2']
 check(f"第一條 SMA{s1}" in txt and (f"第二條 SMA{s2}" in txt if s2 is not None else '找不到第二條' in txt) and f"v2：SMA{V['中期']['final']}" in txt and f"v2：SMA{V['長期']['final']}" in txt, f'摘要與 select_v2 相同：短 {s1}/{s2}、中 {V["中期"]["final"]}、長 {V["長期"]["final"]}')
-cap = ' '.join(c.value for c in av.caption); check(f"SMA{Ra['短期']['final']}" in cap and f"SMA{Ra['中期']['final']}" in cap and f"現行：SMA{Ra['長期']['final']}" in cap, '旁邊列出現行選線的短／中／長 final')
-T2a = score_v2.score_table_v2(Ma, pd.read_parquet(v2_ref), wsd).sort_values('period'); s2y = dict(zip(T2a['period'].tolist(), sel.smooth(T2a['分數_2y'].to_numpy()).tolist()))
-ct = [t.value for t in av.dataframe if '近2年分數(參考)' in t.value.columns]
-check(len(ct) == 2 and all(float(v) == round(s2y[int(p)], 1) for t in ct for p, v in zip(t['均線'], t['近2年分數(參考)'])), '「近2年分數(參考)」＝score_table_v2 的 分數_2y 平滑後四捨五入（短期、中期候選）')
-vc = {c['均線']: c['分數_2y'] for c in V['短期']['cands']}; check(all(float(v) == vc[int(p)] for p, v in zip(ct[0]['均線'], ct[0]['近2年分數(參考)']) if int(p) in vc), '與 v2 短期候選表的 分數_2y 相同（重疊的週期）')
+cap = ' '.join(c.value for c in av.caption); check(f"現行短中期（SMA15–45，近 1 年）：SMA{Ra['短中期']['final']}" in cap and f"現行：SMA{Ra['長期']['final']}" in cap, '旁邊列出現行選線的短中期／長期 final')
+# 實戰指標三欄＝直接呼叫 core/usability.py（短中期近 1 年、長期近 3 年）
+_a = [dfa[c].to_numpy(float) for c in ('open', 'high', 'low', 'close')]; _atr = data.wilder_atr(dfa); from core.ma import moving_average
+for t, W in zip(cand_tabs, (252, 756)):
+    us = [usability.line_stats(*_a, _atr, moving_average(dfa.close, int(p)), W) for p in t['均線']]
+    check(list(t['慢(天)']) == ['—' if u['慢'] != u['慢'] else f"{u['慢']:.1f}" for u in us] and list(t['騙(次/年)']) == [f"{u['騙']:.0f}" for u in us] and list(t['黏線']) == [f"{u['黏']*100:.0f}%" for u in us], f'慢／騙／黏線三欄正確（{W} 根）')
+check(any('不影響選線' in c.value and '黏線' in c.value for c in av.caption), '有三個實戰指標的說明')
 check(sorted(int(x) for x in sc['均線']) == sorted(c['均線'] for c in V['短期']['cands']) and sorted(int(x) for x in mc['均線']) == sorted(c['均線'] for c in V['中期']['cands']), 'v2 候選表的均線與 select_v2 相同')
 vm = {m.label: m.value for m in av.metric}; su = V['suitability']
 check(vm['v2 短期適合度（2 年最高分）'] == f"{su['short_2y']:.1f} / 100" and vm['v2 短期（1 年最高分）'] == f"{su['short_1y']:.1f} / 100" and vm['v2 中期（3 年最高分）'] == f"{su['mid_3y']:.1f} / 100", '適合度指標（2y／1y／3y 最高分）與 select_v2 相同')
 check(len(av.get('vega_lite_chart')) == v2_off_charts + 1, f'v2 分數曲線圖多 1 張（{v2_off_charts} → {v2_off_charts + 1}）')
-check([m.value for m in av.metric if m.label == '短期最後選擇'] == [f"SMA{Ra['短期']['final']}"], '勾選 v2 後，現行「短期最後選擇」不變')
+check([m.value for m in av.metric if m.label == '短中期最後選擇'] == [f"SMA{Ra['短中期']['final']}"], '勾選 v2 後，現行「短期最後選擇」不變')
 gv = [s for s in av.sidebar.slider if '候選門檻' in s.label][0]; gv.set_value(5).run(); check(not av.exception and not av.error, '勾選 v2 後調 gap=5 沒有例外')
 av.sidebar.text_input[0].set_value('MSFT').run(); check(not av.exception and not av.error and len(v2_exp(av)) == 1, '勾選 v2 後換代號沒有例外')
 kr = [r for r in av.sidebar.radio if r.label == '均線類型'][0]; kr.set_value('EMA').run()
@@ -171,31 +174,31 @@ def rank_caps_v2(a): return [(m.group(1), int(m.group(2)), int(m.group(3))) for 
 HELP = '基準＝83 檔大型股，排名＝這檔的區間最高分（平滑後）在 83 檔各自的區間最高分中贏過幾 %；只是參考，不影響選線。'
 def pc0(B, c, x): return int(f"{sd.rank_pct(B[c].to_numpy(float), x)[0]:.0f}")   # 同 app 的 {:.0f} 顯示
 def got(caps): return [(b, pc, n) for _l, b, pc, n in caps]
-refa = pd.read_parquet(ROOT / 'data/reference.parquet'); Ba = sd.ref_stock_bests(refa, wsd); Sa = score.score_table(Ma, refa, wsd); ba = sd.range_bests(Sa)
+Ba = short_mid.ref_stock_bests(refa, wsm); Sa = short_mid.score_table(Ma, refa, wsm); ba = short_mid.range_bests(Sa)
 ar = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
 check(not ar.exception and not ar.error and not ar.warning, '股票層級排名：預設載入沒有例外／錯誤／警告')
-caps = rank_caps(ar); check([c[0] for c in caps] == ['短期', '中期', '長期'], f'現行：短／中／長各有一句排名 caption：{[c.value for c in ar.caption if "贏過" in c.value]}')
-check(got(caps) == [(round(ba[c], 1), pc0(Ba, c, ba[c]), 83) for c in ('短期', '中期', '長期')], f'caption 的最高分／百分位／n 等於直接用 standardize 算的 {got(caps)}')
-check(abs(ba['短期'] - sel.suitability(Sa)[0]) < 1e-12 and abs(ba['長期'] - sel.suitability(Sa)[1]) < 1e-12 and f"{ba['短期']:.0f} / 100" in mvals('股票適合度（短期最高分）'), '短期／長期最高分等於既有適合度指標（排名用同一個數）')
+caps = rank_caps(ar); check([c[0] for c in caps] == ['短中期', '長期'], f'現行：短中／長各有一句排名 caption：{[c.value for c in ar.caption if "贏過" in c.value]}')
+check(got(caps) == [(round(ba[c], 1), pc0(Ba, c, ba[c]), 83) for c in ('短中期', '長期')], f'caption 的最高分／百分位／n 等於直接用 standardize 算的 {got(caps)}')
+check(f"{ba['長期']:.0f} / 100" in mvals('長期最高分') and f"{ba['短中期']:.0f} / 100" in mvals('股票適合度（短中期最高分）'), '短期／長期最高分等於既有適合度指標（排名用同一個數）')
 check(any(HELP in c.value for c in ar.caption), '有股票層級排名的說明 caption')
-check(mvals('短期最後選擇') == [f"SMA{Ra['短期']['final']}"] and not any('EMA' in c.value for c in ar.caption) and not rank_caps_v2(ar), '預設 SMA：最後選擇不變、沒有 EMA 字樣、沒有 v2 排名')
+check(mvals('短中期最後選擇') == [f"SMA{Ra['短中期']['final']}"] and not any('EMA' in c.value for c in ar.caption) and not rank_caps_v2(ar), '預設 SMA：最後選擇不變、沒有 EMA 字樣、沒有 v2 排名')
 # 勾選 v2（有 v2 基準）：多 3 句 v2 排名，數字等於直接 standardize
 v2_box(ar)[0].set_value(True).run(); check(not ar.exception and not ar.error and not ar.warning and not ar.info, '勾選 v2 後沒有例外')
 B2 = sd.ref_stock_bests_v2(pd.read_parquet(v2_ref), wsd); su = V['suitability']; c2 = rank_caps_v2(ar); vm2 = {m.label: m.value for m in ar.metric}
 check(len(c2) == 3 and [c[0] for c in c2] == ['短期（2 年最高分）', '短期（1 年最高分）', '中期（3 年最高分）'], f'v2 三個指標旁各一句排名 caption：{[c[0] for c in c2]}')
 check([(c[1], c[2]) for c in c2] == [(pc0(B2, k, su[k]), len(B2)) for k in ('short_2y', 'short_1y', 'mid_3y')], f'v2 排名百分位與 n 等於直接 standardize：{[(c[1], c[2]) for c in c2]}')
 check(vm2['v2 短期適合度（2 年最高分）'] == f"{su['short_2y']:.1f} / 100" and vm2['v2 中期（3 年最高分）'] == f"{su['mid_3y']:.1f} / 100", 'v2 適合度指標本身不變')
-check(len(rank_caps(ar)) == 3 and got(rank_caps(ar)) == got(caps), '勾選 v2 後現行排名 caption 不變')
+check(len(rank_caps(ar)) == 2 and got(rank_caps(ar)) == got(caps), '勾選 v2 後現行排名 caption 不變')
 # 改權重：基準分佈重算，排名跟著 ws 走
-sl = [x for x in ar.sidebar.slider if x.key == 's突破'][0]; sl.set_value(60).run(); check(not ar.exception, '調整權重後沒有例外')
-ws2 = {'短': {k: (60 if k == '突破' else int(v * 100)) / 100 for k, v in score.WS['短'].items()}, '長': {k: int(v * 100) / 100 for k, v in score.WS['長'].items()}}
-Bw = sd.ref_stock_bests(refa, ws2); bw = sd.range_bests(score.score_table(Ma, refa, ws2))
-check(got(rank_caps(ar)) == [(round(bw[c], 1), pc0(Bw, c, bw[c]), 83) for c in ('短期', '中期', '長期')], f'調權重後 caption 等於以新權重直接 standardize：{got(rank_caps(ar))}')
+sl = [x for x in ar.sidebar.slider if x.key == 's突破'][0]; sl.set_value(60.).run(); check(not ar.exception, '調整權重後沒有例外')
+ws2 = {'短中': {k: .6 if k == '突破' else v for k, v in wsm['短中'].items()}, '長': wsm['長']}
+Bw = short_mid.ref_stock_bests(refa, ws2); bw = short_mid.range_bests(short_mid.score_table(Ma, refa, ws2))
+check(got(rank_caps(ar)) == [(round(bw[c], 1), pc0(Bw, c, bw[c]), 83) for c in ('短中期', '長期')], f'調權重後 caption 等於以新權重直接 standardize：{got(rank_caps(ar))}')
 # 並列模式（SMA 對 SMA 基準 83 檔、EMA 對自己的 EMA 基準）
-ref_ema_df = pd.read_parquet(ema_ref); Me = metrics.compute_metrics(dfa, kind='EMA'); Se = score.score_table(Me, ref_ema_df, wsd); be = sd.range_bests(Se); Be = sd.ref_stock_bests(ref_ema_df, wsd)
+ref_ema_df = pd.read_parquet(ema_ref); Me = metrics.compute_metrics(dfa, kind='EMA'); Se = short_mid.score_table(Me, ref_ema_df, wsm); be = short_mid.range_bests(Se); Be = short_mid.ref_stock_bests(ref_ema_df, wsm)
 ap = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run(); kind_radio_ = [r for r in ap.sidebar.radio if r.label == '均線類型'][0]; kind_radio_.set_value('SMA＋EMA 並列').run()
-cp = rank_caps(ap); check(not ap.exception and not ap.error and len(cp) == 6 and [c[0] for c in cp] == ['短期（SMA）', '中期（SMA）', '長期（SMA）', '短期（EMA）', '中期（EMA）', '長期（EMA）'], f'並列：SMA、EMA 各 3 句排名：{[c[0] for c in cp]}')
-check(got(cp[:3]) == got(caps) and got(cp[3:]) == [(round(be[c], 1), pc0(Be, c, be[c]), 6) for c in ('短期', '中期', '長期')], f'EMA 對自己的 EMA 基準排名（n=6），SMA 對 83 檔：{got(cp[3:])}')
+cp = rank_caps(ap); check(not ap.exception and not ap.error and len(cp) == 4 and [c[0] for c in cp] == ['短中期（SMA）', '長期（SMA）', '短中期（EMA）', '長期（EMA）'], f'並列：SMA、EMA 各 2 句排名：{[c[0] for c in cp]}')
+check(got(cp[:2]) == got(caps) and got(cp[2:]) == [(round(be[c], 1), pc0(Be, c, be[c]), 6) for c in ('短中期', '長期')], f'EMA 對自己的 EMA 基準排名（n=6），SMA 對 83 檔：{got(cp[2:])}')
 check(len([c for c in ap.caption if HELP in c.value]) == 1, '並列模式說明 caption 只出現一次')
 # ── 市場成本、基準池、還原股利說明；全部候選報酬 ≤ 0 的警告（只新增檢查）──
 def cap_line(a): return [c.value for c in a.caption if c.value.startswith('回測成本')]
@@ -208,8 +211,8 @@ has_tw = (ROOT / 'data' / 'reference_tw.parquet').exists(); line = cap_line(a_tw
 check(not a_tw.exception and len(line) == 1 and '每筆來回 0.585%' in line[0] and '證交稅' in line[0] and ('基準池：台股' if has_tw else '基準池：美股（找不到台股基準') in line[0], f'台股：說明列（成本 0.585%、基準池{"台股" if has_tw else "退回美股"}）{line}')
 check(len(cost_input(a_tw)) == 1 and abs(cost_input(a_tw)[0].value - 0.585) < 1e-9, '台股：回測分頁的成本預設 0.585%')
 dtw = data.normalize(synth(int(hashlib.md5('2330.TW'.encode()).hexdigest(), 16) % 10000))
-Rtw = sel.select(dtw, score.score_table(metrics.compute_metrics(dtw), pd.read_parquet(ROOT / 'data' / ('reference_tw.parquet' if has_tw else 'reference.parquet'))), cost=market.COSTS['TW'])
-check(any(f"最後選擇：SMA{Rtw['短期']['final']}" in m.value for m in a_tw.markdown), f"台股：選擇用台股成本計算（短期 SMA{Rtw['短期']['final']}）")
+Rtw = short_mid.select(dtw, short_mid.score_table(metrics.compute_metrics(dtw), pd.read_parquet(ROOT / 'data' / ('reference_tw.parquet' if has_tw else 'reference.parquet'))), cost=market.COSTS['TW'])
+check(any(f"最後選擇：SMA{Rtw['短中期']['final']}" in m.value for m in a_tw.markdown), f"台股：選擇用台股成本計算（短中期 SMA{Rtw['短中期']['final']}）")
 a_etf = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a_etf.query_params['ticker'] = '0050.TW'; a_etf.run()
 check(not a_etf.exception and any('每筆來回 0.385%' in v and '證交稅 0.1%' in v for v in cap_line(a_etf)), '已核對的台股 ETF：說明及回測採 0.385%')
 check(len(cost_input(a_etf)) == 1 and abs(cost_input(a_etf)[0].value - 0.385) < 1e-9, '台股 ETF 回測成本預設 0.385%')
@@ -223,5 +226,5 @@ sel.select = _all_losing
 try: a_lose = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a_lose.query_params['ticker'] = 'LOSS'; a_lose.run()
 finally: sel.select = _orig_select
 warn = [m.value for m in a_lose.markdown if '所有候選的多空反手報酬都 ≤ 0' in m.value]
-check(not a_lose.exception and len(warn) == 3 and all('⚠' in w for w in warn), f'三個區間候選報酬都 ≤ 0 → 各顯示一則醒目警告（{len(warn)} 則）')
+check(not a_lose.exception and len(warn) == 2 and all('⚠' in w for w in warn), f'兩個區間候選報酬都 ≤ 0 → 各顯示一則醒目警告（{len(warn)} 則）')
 print('ALL PASS')

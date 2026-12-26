@@ -7,6 +7,7 @@ These rules apply to every directory in this repository. Read `README.md` before
 - **The production selector is frozen.** Rule B (5pp SAR finalists, highest unrounded structural score), the short-range `STRUCTURAL_RESCUE_10PT_10PP` thresholds (10.0 points / 10pp), `gap=15`, SMA as the default and the default weights change only when a task explicitly asks for it. New options go behind parameters whose defaults keep existing output byte-identical; the byte-identity tests (`tests/test_ma_kind.py`, `tests/test_backtest_entry_modes.py`, `tests/test_select_rescue.py`, ...) must keep passing unchanged.
 - **Frozen evidence stays reproducible.** Never edit `regression/baselines/` (checked by `SHA256SUMS`) or the frozen records under `experiments/` (for example `experiments/holdout_v22/`). The legacy paths (`core.select.LEGACY`, `pct_mode='pooled'`, `smooth_mode='whole'`, `window_mode='legacy_exit'`) must keep reproducing them.
 - **Reference distributions are generated.** `data/reference*.parquet` and `data/reference*.json` come from the `build-reference*` workflows. Do not regenerate or hand-edit them in a PR unless the task is about them.
+- **Two range layouts coexist.** The web page and the JSON `shortMedium` block use `core/short_mid.py` (SMA15–45 merged, plus long). `score.WS` / `select.RANGES` keep the original three ranges for regression, frozen evidence, selector v2 and the JSON `short` / `medium` / `long`; do not change them to match.
 
 ## Downstream consumer: my-stock-screener
 

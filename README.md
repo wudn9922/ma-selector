@@ -14,7 +14,7 @@
 
 ## 與 Atlas（my-stock-screener）整合
 - **連結**：網頁支援 `?ticker=2330.TW` 預填代號（換代號時網址跟著更新）；標題列有「在 Atlas 看圖表 ↗」連回 `wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=…`。Atlas 圖表的「建議均線」卡片也連到這裡看詳情。
-- **建議均線 JSON**：`core/recommend.py` 把 production 選擇（SMA、預設權重、gap 15、規則 B＋短期 rescue；**與網頁預設完全相同，規則沒有改**）整理成 JSON；`scripts/build_recommendations.py` 批次產生每檔 `<ticker>.json`＋`index.json`。
+- **建議均線 JSON**：`core/recommend.py` 把 production 選擇（SMA、預設權重、gap 15、規則 B＋短期 rescue；`shortMedium` 與 `long` 和網頁預設相同，`short`／`medium` 是合併前的分段）整理成 JSON；`scripts/build_recommendations.py` 批次產生每檔 `<ticker>.json`＋`index.json`。
   - 由 my-stock-screener 的 workflow `ma-recommendations.yml` 每月 2 日 checkout 本 repo 執行，以 `docs/report/universe.json` 的台美股全市場 full 名單為主（約 7,200 檔），另納入 `data/*.csv` 中的個股，輸出到 `docs/report/ma-selector/`，Atlas 圖表直接讀。
   - **分批**：全市場一次跑太久、Yahoo 請求太多，所以每月只重算三分之一（`--shard K/3`，K＝依月份輪流，分批＝`crc32(代號) % 3`，與清單內容無關），每檔每 3 個月更新一次；還沒有檔案的股票（新股、第一次納入）每次最多另外補 `--max-missing` 檔（workflow 設 1,500）。其餘股票沿用現有檔案，`index.json` 的 `refresh` 記錄這次的分批。
   - 全市場名單不完整（universe.json 缺市場或不是 full）時 workflow 加 `--no-prune`，不刪除清單外的舊檔。
@@ -23,7 +23,16 @@
   - JSON VERSION 2（只多欄位，現行欄位不變）：每個區間的 `rank`（股票層級排名，同網頁 `standardize`）、短中期候選的 `score2y`（近2年分數(參考)）、`v2`（實驗選線 v2：短期 final1／final2、中期、長期、適合度與排名；**尚未驗證，只顯示**）。需要 `data/reference_v2.parquet`，不存在就不輸出 `score2y`／`v2`。
   - JSON VERSION 3（只多欄位，VERSION 2 的欄位名稱與意義不變）：市場成本、基準池、unsuitable、hysteresis 相關欄位，見下方「市場成本、台股基準池、unsuitable、hysteresis」。
 
-## Production selector
+## 網頁現行選線：短中期合併（2026-12）
+- **分段**：短中期 SMA15–45（近 1 年）、長期 SMA46–110（近 3 年）。原本的短期 15–33 與中期 34–45 合成一段；長期完全不變。程式：`core/short_mid.py`。
+- **短中期權重**：突破 12.5%、二日 10%、回測 7.5%、雜訊 7.5%、糾結/穿插 37.5%、快敗 25%（＝原本中期的權重，全部用近 1 年視窗）。候選、規則 B、rescue 的規則與門檻不變。
+- **SMA15–33 優先**：先從 15–33 照原規則選出一條；34–45 照規則 B 選出的那條，要結構分高出 ≥ 10 分（`PREFER_POINTS`，與 rescue 的 10 分相同）、反手報酬也不低於它 5 個百分點以上，才改選。沒選上的 34–45 候選仍列在候選表。
+- **實戰指標（只顯示，不影響選線）**：候選表的「慢(天)／騙(次/年)／黏線」，定義見 `core/usability.py`。
+- **原本三段保留**：`score.WS`、`select.RANGES`、`score_table()`、`select()` 的預設沒有改，regression、凍結證據、實驗選線 v2，以及 JSON 的 `short`／`medium`／`long` 都還用它。下一節描述的是原本三段；規則 B、rescue、回測方式兩者相同。
+- **JSON VERSION 4**（只多欄位）：頂層 `shortMedium`＝合併後的短中期（欄位同 `ranges` 的每一項，候選另有 `slowDays`、`fakeoutsPerYear`、`stuckPct`；遲滯規則見 `recommend._hold_sm`）；`index.json` 每檔多 `shortMedium`（final、unsuitable、held）。Atlas 尚未讀取這個區塊，仍顯示原本的短／中／長。
+- 依據與限制：`experiments/short_mid_merge/report.md`。測試：`tests/test_short_mid.py`。
+
+## Production selector（原本三段）
 **Score**（`core/score.py`、`core/select.py`）：每項特徵只對基準中**同一條均線週期**的 83 個值算百分位（`pct_mode='period'`）；短期 15–33、中期 34–45、長期 46–110 **各自**做 3 點平滑（`smooth_mode='range'`，兩端補自己，不跨公式邊界）。股票層級排名（`core/standardize.py`）與實驗 v2 的百分位同樣用同週期。
 - 舊版（全部週期混在一起算百分位 `pct_mode='pooled'`＋15–110 整條平滑 `smooth_mode='whole'`）只保留給 regression／凍結證據重現（`core.select.LEGACY` 釘在 `whole`）。長均線穿越少，混在一起比會讓長均線分數機械性偏高（基準池平均長期分數 MA46 46.3 → MA110 64.8）。
 - 比較與限制：`experiments/period_percentile/report.md`（人工線命中率**尚未**用新版重跑）。
@@ -115,8 +124,8 @@
 - 83 檔開發集診斷：15–45 人工線兩條命中 v2 30/67、現行（短期＋中期）32/67；46–70 中期接近隨機 → 只當參考，不取代現行。
 
 ## 參考欄位（只顯示，不影響選線）
-- **股票層級排名**：這檔的區間最高分（平滑後）在 83 檔基準股票各自的區間最高分中贏過幾 %（現行：短期／中期／長期；v2：短期 2 年、1 年、中期 3 年）。EMA 對 EMA 基準。`core/standardize.py`。
-- **近2年分數(參考)**：現行短期、中期候選表多一欄，同一個短期公式在近 2 年視窗的分數（＝v2 的 分數_2y），讓近 1 年算分的短期與近 2 年算分的中期可以用同一把尺比較。只給 SMA；`data/reference_v2.parquet` 不存在時不顯示。
+- **股票層級排名**：這檔的區間最高分（平滑後）在 83 檔基準股票各自的區間最高分中贏過幾 %（網頁現行：短中期／長期；JSON 另有短期／中期；v2：短期 2 年、1 年、中期 3 年）。EMA 對 EMA 基準。`core/standardize.py`。
+- **近2年分數(參考)**（短中期合併後網頁不再顯示，只留在 JSON 的 `score2y`）：短期、中期候選多一欄，同一個短期公式在近 2 年視窗的分數（＝v2 的 分數_2y），讓近 1 年算分的短期與近 2 年算分的中期可以用同一把尺比較。只給 SMA；`data/reference_v2.parquet` 不存在時不顯示。
 
 ## 樣本外與成交敏感度研究
 

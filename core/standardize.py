@@ -31,10 +31,10 @@ def scores_v2_from_features(F, ref_v2, ws=None, pct_mode=PCT_MODE):
         P[f'分數_{y}'] = sum(v * (P[f'p穿插_{y}'] if k == '穿插' else P[f'p{k}_{y}']) for k, v in w.items())
     return P
 
-def range_bests(S, smooth_mode=sel.SMOOTH_MODE):
+def range_bests(S, smooth_mode=sel.SMOOTH_MODE, ranges=sel.RANGES):
     """一檔股票的分數表 S（score_table 輸出）→ {'短期','中期','長期': 區間最高分（平滑同 select.smoothed_scores(S, smooth_mode)；邊界同 select.RANGES）}"""
-    P, Ss = sel.smoothed_scores(S, smooth_mode)
-    return {nm: float(Ss[(P >= lo) & (P <= hi)].max()) for nm, lo, hi, _w in sel.RANGES}
+    P, Ss = sel.smoothed_scores(S, smooth_mode, ranges)
+    return {nm: float(Ss[(P >= lo) & (P <= hi)].max()) for nm, lo, hi, _w in ranges}
 
 def range_bests_v2(T):
     """T ＝ score_table_v2 輸出 → dict(short_2y, short_1y, mid_3y)（平滑後；短期 15–45、中期 46–70；同 select_v2 suitability）"""

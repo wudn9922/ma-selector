@@ -23,9 +23,10 @@ def run(scores, sars, prev=None, ticker='TEST', **kw):
     def fake_smoothed(S, *a, **k): return PERIODS.copy(), sm.copy()
     def fake_sar(O, H, L, C, atr, ma, lo, cost=0.001, window_mode=sel.WINDOW_MODE):
         p = int(np.isnan(ma).sum()) + 1; calls.append(p); return dict(報酬=float(sars.get(p, 0.)), 回撤=-0.1, 勝率=0.5, 筆數=10)
-    o = (metrics.compute_metrics, sel.smoothed_scores, sel.sar_stats); metrics.compute_metrics = lambda df, kind='SMA': M0; sel.smoothed_scores, sel.sar_stats = fake_smoothed, fake_sar
+    # 這裡只數原本三段的回測次數；shortMedium 區塊的 hysteresis 另在 tests/test_short_mid.py 測
+    o = (metrics.compute_metrics, sel.smoothed_scores, sel.sar_stats, rec._short_medium); rec._short_medium = lambda *a: None; metrics.compute_metrics = lambda df, kind='SMA': M0; sel.smoothed_scores, sel.sar_stats = fake_smoothed, fake_sar
     try: return rec.recommend(DF, REF, ticker, prev=prev, **kw), calls
-    finally: metrics.compute_metrics, sel.smoothed_scores, sel.sar_stats = o
+    finally: metrics.compute_metrics, sel.smoothed_scores, sel.sar_stats, rec._short_medium = o
 def short(r): return r['ranges'][0]
 def cp(g): return [c['period'] for c in g['candidates']]
 
@@ -34,7 +35,7 @@ BASE_S = {20: 60., 24: 58., 30: 52.}; BASE_R = {20: .50, 24: .50, 30: .40}
 def test_no_prev_and_fields():
     r, _ = run(BASE_S, BASE_R); g = short(r)
     check(g['final'] == 20 and g['computedFinal'] == 20 and g['held'] is False and g['previousFinal'] is None, f"沒有 prev：final＝computedFinal＝20、held False、previousFinal None")
-    check(r['version'] == 3 and r['market'] == 'US' and r['costPct'] == 0.1 and r['referencePool'] == 'US' and r['adjusted'] is False and r['scoring'] == 'period+range+mark_to_market', 'VERSION 3 頂層欄位')
+    check(r['version'] == 4 and r['market'] == 'US' and r['costPct'] == 0.1 and r['referencePool'] == 'US' and r['adjusted'] is False and r['scoring'] == 'period+range+mark_to_market', 'VERSION 4 頂層欄位')
     for bad in (None, {}, [], 'x', {'ranges': 5}, {'ranges': [None]}, prev_of(short='20'), prev_of(short=True)):
         r2, _ = run(BASE_S, BASE_R, prev=bad); check(short(r2)['held'] is False and short(r2)['previousFinal'] is None and short(r2)['final'] == 20, f'prev 格式不對 {str(bad)[:40]!r} → 當成沒有（不當機、不沿用）')
 

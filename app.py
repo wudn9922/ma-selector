@@ -4,7 +4,7 @@ from urllib.parse import quote
 from pathlib import Path
 import numpy as np, pandas as pd, streamlit as st
 from core import data, metrics, score, select as sel, backtest as bt, charts, rawstats, market
-from core import score_v2, select_v2, standardize
+from core import score_v2, select_v2, short_mid, standardize, usability
 from core.ma import moving_average
 from app_cache import data_fingerprint, reference_key, ref_bests
 
@@ -34,7 +34,7 @@ def load_ref(kind, mkt='US'):
     if not f.exists(): return None, None
     return _read_ref(*reference_key(f))
 @st.cache_data(show_spinner="候選均線回測中…")
-def calc_select(tk, last, n, data_key, ws_key, gap, kind, ref_key, cost, _df, _S): return sel.select(_df, _S, gap=gap, kind=kind, cost=cost)   # 選參數用多空反手（events_v22）的回測；資料、基準路徑／mtime、來回成本都當 cache key
+def calc_select(tk, last, n, data_key, ws_key, gap, kind, ref_key, cost, _df, _S): return short_mid.select(_df, _S, gap=gap, kind=kind, cost=cost)   # 選參數用多空反手（events_v22）的回測；資料、基準路徑／mtime、來回成本都當 cache key
 @st.cache_data(show_spinner="實驗選線 v2 計算中…")
 def calc_select_v2(tk, last, n, data_key, ws_key, gap, ref_key, cost, _df, _M, _ref, _ws, _long):   # 實驗選線 v2（只支援 SMA）；ref_key 含 v2 與長期沿用的 SMA 基準路徑／mtime
     out = select_v2.select_v2(_df, _M, _ref, ws=_ws, gap=gap, kind='SMA', long_result=_long, cost=cost)
@@ -46,8 +46,9 @@ def rank_cap(label, x, B, col):   # 「贏過 71% 的基準股票」：x（這�
     pc, n = standardize.rank_pct(B[col].to_numpy(float), x)
     return f"{label}：贏過 {pc:.0f}% 的基準股票（{n} 檔；區間最高分對區間最高分）" if pc == pc else f"{label}：—"
 @st.cache_data(show_spinner=False)
-def calc_score2y(tk, last, n, data_key, ws_key, ref_key, _M, _ref, _ws):   # 現行短期／中期候選表的「近2年分數(參考)」：v2 的 2 年分數（短期公式、SMA15–110 整條平滑），只顯示
-    T = score_v2.score_table_v2(_M, _ref, _ws).sort_values('period'); return dict(zip(T['period'].tolist(), sel.smooth(T['分數_2y'].to_numpy()).tolist()))
+def calc_usability(tk, last, n, data_key, periods, W, kind, _df):   # 慢幾天／騙幾次／黏線（core/usability.py）：只顯示，不影響選線
+    O, H, L, C = (_df[k].to_numpy(float) for k in ('open', 'high', 'low', 'close')); atr = data.wilder_atr(_df); piv = usability.swings(H, L, atr)
+    return {p: usability.line_stats(O, H, L, C, atr, moving_average(_df.close, p, kind), W, piv) for p in periods}
 @st.cache_data(show_spinner="畫圖中…")
 def render(tk, last, n, data_key, p, title, kind, _df): return charts.chart_png(_df, p, title, kind=kind)
 
@@ -68,12 +69,11 @@ with st.sidebar:
                            help="EMA 使用自己的 83 檔基準分佈（data/reference_ema.parquet）計算分數。選參數的規則（規則 B、短期 rescue）只在 SMA 上驗證過，EMA 結果屬於實驗性質。")
     up = st.file_uploader("（抓不到時）上傳日K CSV：time,open,high,low,close,volume", type='csv')
     with st.expander("分數權重（自動正規化為 100%）"):
-        st.caption("短期（看近 1 年）")
-        ws_s = {k: st.slider(k, 0, 100, int(v * 100), key='s' + k) for k, v in score.WS['短'].items()}
+        st.caption("短中期（看近 1 年）")
+        ws_s = {k: st.slider(k, 0.0, 100.0, v * 100, 0.5, format='%.1f', key='s' + k) for k, v in short_mid.WS['短中'].items()}
         st.caption("長期（看近 3 年）")
-        ws_l = {k: st.slider(k, 0, 100, int(v * 100), key='l' + k) for k, v in score.WS['長'].items()}
-        st.caption("中期＝短、長兩組權重平均（看近 2 年）")
-    gap = st.slider("候選門檻：與最高分差距 ≤（分）", 3, 30, sel.GAP, 1, help="分數與該區間最高分相差在此範圍內的均線才列為候選（彼此至少差 3、最多 5 條）；預設 15")
+        ws_l = {k: st.slider(k, 0, 100, int(v * 100), key='l' + k) for k, v in short_mid.WS['長'].items()}
+    gap = st.slider("候選門檻：與最高分差距 ≤（分）", 3, 30, sel.GAP, 1, help="分數與該區間最高分相差在此範圍內的均線才列為候選（彼此至少差 3；短中期的 15–33、34–45 與長期各最多 5 條）；預設 15")
     show_v2 = st.checkbox("顯示實驗選線 v2", False, help="實驗功能（尚未驗證）：短期 SMA15–45 用近 2 年選 2 條、中期 SMA46–70 用近 3 年選 1 條，長期沿用現行；與現行選線並列比較，不取代現行結果。只支援 SMA，需要 data/reference_v2.parquet。")
     st.caption(f"基準：{len((meta or {}).get('tickers', []))} 檔，{market.reference_coverage_label(meta)}")
 # ── 均線類型與基準分佈（EMA 基準不存在就退回只顯示 SMA）──
@@ -87,7 +87,7 @@ if 'EMA' in KINDS:
     else:
         with st.sidebar: st.caption(f"EMA 基準：{len((METAS['EMA'] or {}).get('tickers', []))} 檔，{market.reference_coverage_label(METAS['EMA'])}")
 if sum(ws_s.values()) == 0 or sum(ws_l.values()) == 0: st.warning("權重不能全為 0"); st.stop()
-ws = {'短': {k: v / 100 for k, v in ws_s.items()}, '長': {k: v / 100 for k, v in ws_l.items()}}
+ws = {'短中': {k: v / 100 for k, v in ws_s.items()}, '長': {k: v / 100 for k, v in ws_l.items()}}
 
 # ── 資料 ──
 try:
@@ -96,11 +96,11 @@ except Exception as e:
     st.error(f"抓不到 {tk} 的資料：{e}"); st.stop()
 N = len(df); last = str(df.date.iloc[-1].date()); data_key = data_fingerprint(df)
 if N < 250 + 126: st.error(f"資料只有 {N} 根，太少"); st.stop()
-if N < 756 + 110: st.warning(f"資料只有 {N} 根（約 {N/252:.1f} 年），長期／中期分數的視窗不足，僅供參考")
+if N < 756 + 110: st.warning(f"資料只有 {N} 根（約 {N/252:.1f} 年），長期分數的視窗不足，僅供參考")
 ws_key = json.dumps(ws, sort_keys=True); M, S, R, SUIT = {}, {}, {}, {}
 for k in KINDS:
-    M[k] = calc_metrics(tk, last, N, data_key, k, df); S[k] = score.score_table(M[k], REFS[k], ws)
-    R[k] = calc_select(tk, last, N, data_key, ws_key, gap, k, reference_key(ref_path(k, MKT)), COST, df, S[k]); SUIT[k] = sel.suitability(S[k])
+    M[k] = calc_metrics(tk, last, N, data_key, k, df); S[k] = short_mid.score_table(M[k], REFS[k], ws)
+    R[k] = calc_select(tk, last, N, data_key, ws_key, gap, k, reference_key(ref_path(k, MKT)), COST, df, S[k]); SUIT[k] = short_mid.range_bests(S[k])
 
 # ── 實驗選線 v2（勾選才算；只支援 SMA；基準 data/reference_v2.parquet 不存在就跳過）──
 V2, V2_NOTE = None, None
@@ -110,26 +110,20 @@ if show_v2:
         ref_v2, _meta_v2 = load_ref('V2', MKT)
         if ref_v2 is None: V2_NOTE = ('info', "v2 基準分佈尚未建立（data/reference_v2.parquet）。請到 GitHub → Actions → build-reference-v2 → Run workflow 產生，或在本機執行 `python scripts/build_reference_v2.py`。目前不顯示實驗選線 v2。")
         else:
-            try: V2 = calc_select_v2(tk, last, N, data_key, ws_key, gap, (reference_key(ref_path('V2', MKT)), reference_key(ref_path('SMA', MKT))), COST, df, M['SMA'], ref_v2, ws, R['SMA']['長期'])
+            try: V2 = calc_select_v2(tk, last, N, data_key, ws_key, gap, (reference_key(ref_path('V2', MKT)), reference_key(ref_path('SMA', MKT))), COST, df, M['SMA'], ref_v2, score.WS, R['SMA']['長期'])   # v2 維持自己原本的權重
             except Exception as e: V2_NOTE = ('warning', f"實驗選線 v2 計算失敗：{e}")
 
-SC2Y = None   # 近2年分數(參考)：只給 SMA；reference_v2 不存在或失敗就不顯示這欄
-if 'SMA' in KINDS:
-    try:
-        _r2, _ = load_ref('V2', MKT)
-        if _r2 is not None: SC2Y = calc_score2y(tk, last, N, data_key, ws_key, reference_key(ref_path('V2', MKT)), M['SMA'], _r2, ws)
-    except Exception: SC2Y = None
 if tk and st.query_params.get("ticker") != tk: st.query_params["ticker"] = tk   # 網址跟著代號，方便分享
 st.markdown(f"**{tk}**　資料到 {last}（{N} 根）　[在 Atlas 看圖表 ↗]({ATLAS_CHART}{quote(tk, safe='')})")
 st.caption(f"回測成本：每筆來回 {COST*100:.3g}%（{market.cost_note(tk)}）｜基準池：{'台股' if POOL == 'TW' else '美股'}"
            f"{'（找不到台股基準 data/reference_tw.parquet，退回美股基準）' if MKT == 'TW' and POOL == 'US' else ''}｜價格：{'已還原股利' if df.attrs.get('adjusted') else '未還原股利（或無法確認）'}")
 for k in KINDS:
-    sfx = f"（{k}）" if len(KINDS) > 1 else ""; suit_s, suit_l = SUIT[k]
+    sfx = f"（{k}）" if len(KINDS) > 1 else ""; suit_s, suit_l = SUIT[k]['短中期'], SUIT[k]['長期']
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("股票適合度（短期最高分）" + sfx, f"{suit_s:.0f} / 100"); c2.metric("長期最高分" + sfx, f"{suit_l:.0f} / 100")
-    c3.metric("短期最後選擇" + sfx, f"{k}{R[k]['短期']['final']}"); c4.metric("長期最後選擇" + sfx, f"{k}{R[k]['長期']['final']}")
-    RB, bst = ref_bests(k, ref_path(k, MKT), REFS[k], ws, ws_key), standardize.range_bests(S[k]); d1, d2, d3 = st.columns(3)   # 股票層級排名（只顯示；中期最高分只用來排名）
-    for d, (nm, lo, hi, _w) in zip((d1, d2, d3), sel.RANGES): d.caption(rank_cap(f"{nm}{sfx}最高分 {bst[nm]:.1f}", bst[nm], RB, nm))
+    c1.metric("股票適合度（短中期最高分）" + sfx, f"{suit_s:.0f} / 100"); c2.metric("長期最高分" + sfx, f"{suit_l:.0f} / 100")
+    c3.metric("短中期最後選擇" + sfx, f"{k}{R[k]['短中期']['final']}"); c4.metric("長期最後選擇" + sfx, f"{k}{R[k]['長期']['final']}")
+    RB, bst = ref_bests(k, ref_path(k, MKT), REFS[k], ws, ws_key), SUIT[k]; d1, d2 = st.columns(2)   # 股票層級排名（只顯示）
+    for d, (nm, lo, hi, _w) in zip((d1, d2), short_mid.RANGES): d.caption(rank_cap(f"{nm}{sfx}最高分 {bst[nm]:.1f}", bst[nm], RB, nm))
 st.caption("股票層級排名（參考）：基準＝83 檔大型股，排名＝這檔的區間最高分（平滑後）在 83 檔各自的區間最高分中贏過幾 %；只是參考，不影響選線。")
 
 pct = lambda x: f"{x*100:+.1f}%"
@@ -139,34 +133,37 @@ DAY2_NOTE = "二日成功率＝事後符合二日條件的突破，從原始突�
 RAW_NOTE = ("成功率＝成功次數／已判定次數（括號內 n＝已判定次數；n=0 顯示「— (n=0)」不顯示 0%）。突破／二日／回測／假突破使用與評分相同的近 1 年（252 根）視窗；假突破比例＝假突破次數／(假突破＋已判定突破)。"
             f"{DAY2_NOTE}"
             "糾結次數/年、穿插日/年是**年化頻率（次/年）**，不是機率；快敗率＝明顯穿越均線後 5 天內又穿回的比例（括號內 n＝明顯穿越次數）。1y／2y／3y＝近 1／2／3 年視窗。")
+USE_NOTE = (f"**慢(天)、騙(次/年)、黏線**是這條均線近 1 年（長期看近 3 年）的實際情況，越低越好，只供參考、不影響選線。慢＝股價波段轉折（反轉達 {usability.ZZ_ATR:g} 倍 ATR）後，平均幾天才換到正確的一側；"
+            f"騙＝5 天內又穿回的穿越，加上影線假突破；黏線＝收盤離均線不到 {usability.STUCK_ATR:g} 倍 ATR 的天數比例。候選長度差很多但都合理時（例如 25 和 41），可以用這三項挑。")
+def use_cells(u): return {'慢(天)': '—' if np.isnan(u['慢']) else f"{u['慢']:.1f}", '騙(次/年)': f"{u['騙']:.0f}", '黏線': '—' if np.isnan(u['黏']) else f"{u['黏']*100:.0f}%"}
 ENTRY_LABELS = ["跳空用開盤價（現行）", "固定均線門檻價"]; ENTRY_MODE = {ENTRY_LABELS[0]: 'gap_open', ENTRY_LABELS[1]: 'fixed_band'}
 tab1, tab2, tab3 = st.tabs(["候選與選擇", "判定圖", "回測"])
 with tab1:
-    st.caption(f"分數＝各項指標在 83 檔基準中的百分位加權；候選＝與最高分差 ≤{gap}、彼此差 ≥3、最多 5 條；選參數依據＝**多空反手**模擬（events_v22：一直有持倉，碰到反向邊界就反手，扣市場成本）的報酬；"
-               "最後選擇（★）：反手報酬距最佳 ≤5 個百分點者為 finalists，取結構分數（未四捨五入）最高者；完全相同才取較短的均線。短期另有固定的低頻 safeguard：結構分第一若被 5pp 排除、但結構分比上述選擇高 ≥10 分且反手報酬距最佳 ≤10 個百分點，改選它。只做多的簡單／複雜報酬僅供參考（「回測」分頁也是只做多）。")
+    st.caption(f"分數＝各項指標在 83 檔基準中的百分位加權；候選＝與最高分差 ≤{gap}、彼此差 ≥3；選參數依據＝**多空反手**模擬（events_v22：一直有持倉，碰到反向邊界就反手，扣市場成本）的報酬；"
+               f"最後選擇（★）：反手報酬距最佳 ≤5 個百分點者為 finalists，取結構分數（未四捨五入）最高者；完全相同才取較短的均線。**短中期以 SMA15–33 優先**：先從 15–33 選出一條；34–45 選出的那條要分數高出 ≥{short_mid.PREFER_POINTS:g} 分、反手報酬也不低於它 5 個百分點以上，才改選。15–33 另有固定的低頻 safeguard：結構分第一若被 5pp 排除、但結構分比上述選擇高 ≥10 分且反手報酬距最佳 ≤10 個百分點，改選它。只做多的簡單／複雜報酬僅供參考（「回測」分頁也是只做多）。")
     st.caption("**百分位欄位**（突破、二日、回測、雜訊、糾結/穿插百分位、快敗百分位）是「相對於 83 檔基準池（reference pool）的 percentile score」，**不是發生機率**；"
                "糾結（tangle.py 的糾結次數與穿插日）已經是均線評分的一部分。實際的成功率／比率／年化頻率在每個區段下方的「原始機率／比率」展開表。BOX（箱型）尚未整合：目前 repo 沒有可執行的正式 BOX 實作。")
+    st.caption(USE_NOTE)
     if 'EMA' in KINDS:
-        st.caption("EMA 結果為實驗性質：規則 B 與短期 rescue 只在 SMA 上驗證過；EMA 分數是相對於 EMA 自己的 83 檔基準分佈。")
+        st.caption("EMA 結果為實驗性質：規則 B 與 rescue 只在 SMA 上驗證過；EMA 分數是相對於 EMA 自己的 83 檔基準分佈。")
     for k in KINDS:
         if len(KINDS) > 1: st.markdown("#### SMA" if k == 'SMA' else "#### EMA（實驗）")
         Sk, Rk, Mik = S[k], R[k], Mi[k]
-        for nm, lo, hi, W in sel.RANGES:
-            r = Rk[nm]; st.markdown(f"**{nm}（{k}{lo}–{hi}，回測看近 {W//252} 年）**　最後選擇：{k}{r['final']}")
+        for nm, lo, hi, W in short_mid.RANGES:
+            r = Rk[nm]; US_ = calc_usability(tk, last, N, data_key, tuple(c['均線'] for c in r['cands']), W, k, df); st.markdown(f"**{nm}（{k}{lo}–{hi}，回測看近 {W//252} 年）**　最後選擇：{k}{r['final']}")
             if max(c['反手報酬'] for c in r['cands']) <= 0:   # 用醒目的彩色文字而不是 st.warning：測試用的合成股常有這種區間，而 smoke test 把 st.warning 當成異常
                 st.markdown(f":orange[**⚠ {nm}：扣掉成本（來回 {COST*100:.3g}%）後，所有候選的多空反手報酬都 ≤ 0（最高 {pct(max(c['反手報酬'] for c in r['cands']))}）——這檔股票在這個區間沒有找到賺錢的均線，最後選擇僅供參考。**]")
             rows = []
             for c in r['cands']:
                 g = Sk[Sk.period == c['均線']].iloc[0]
                 rows.append({'': '★' if c['均線'] == r['final'] else '', '均線': c['均線'], '分數(平滑)': c['分數'],
-                             **({'近2年分數(參考)': round(SC2Y[c['均線']], 1)} if (SC2Y and k == 'SMA' and nm != '長期') else {}),
+                             **use_cells(US_[c['均線']]),
                              '突破': g['p突破'], '二日': g['p二日'], '回測': g['p回測'], '雜訊': g['p雜訊'],
                              '糾結/穿插百分位(1y/2y/3y)': f"{g['p穿插_1y']:.0f}/{g['p穿插_2y']:.0f}/{g['p穿插_3y']:.0f}",
-                             '快敗百分位(2y/3y)': f"{g['p快敗_2y']:.0f}/{g['p快敗_3y']:.0f}",
+                             '快敗百分位(1y/2y/3y)': f"{g['p快敗_1y']:.0f}/{g['p快敗_2y']:.0f}/{g['p快敗_3y']:.0f}",
                              '反手報酬(選參數)': pct(c['反手報酬']), '反手回撤': pct(c['反手回撤']), '反手勝率': f"{c['反手勝率']*100:.0f}%" if c['反手勝率'] == c['反手勝率'] else '—', '反手筆數': c['反手筆數'],
                              '只做多簡單(參考)': pct(c['簡單報酬']), '只做多複雜(參考)': pct(c['複雜報酬'])})
-            st.dataframe(pd.DataFrame(rows).style.format({k_: '{:.0f}' for k_ in ('突破', '二日', '回測', '雜訊')}), hide_index=True, width='stretch')
-            if SC2Y and k == 'SMA' and nm != '長期': st.caption("近2年分數(參考)＝同一個短期公式在近 2 年視窗的分數（實驗選線 v2 的 分數_2y），短期與中期候選用同一把尺，可以直接比；只是參考，不影響選線。")
+            st.dataframe(pd.DataFrame(rows).style.format({'分數(平滑)': '{:.1f}', **{k_: '{:.0f}' for k_ in ('突破', '二日', '回測', '雜訊')}}), hide_index=True, width='stretch')
             with st.expander(f"原始機率／比率／頻率（{nm}候選；實際統計，不是 percentile）"):
                 raw_rows = [{'均線': c['均線'], **rawstats.raw_row(Mik.loc[c['均線']], rawstats.cross_counts(*cc_arrays(c['均線'], k)))} for c in r['cands']]
                 st.dataframe(pd.DataFrame(raw_rows), hide_index=True, width='stretch')
@@ -179,16 +176,16 @@ with tab1:
             if V2 is None: getattr(st, V2_NOTE[0])(V2_NOTE[1])
             else:
                 v2, curve = V2; sh, md, lg, su = v2['短期'], v2['中期'], v2['長期'], v2['suitability']; cur = R['SMA']
-                st.caption("實驗：短期 SMA15–45 用近 2 年（參考近 1 年）選 2 條；中期 SMA46–70 用近 3 年選 1 條；長期同現行。分數＝短期公式（你調的權重同樣套用）對 v2 基準分佈（data/reference_v2.parquet）的百分位；"
+                st.caption("實驗：短期 SMA15–45 用近 2 年（參考近 1 年）選 2 條；中期 SMA46–70 用近 3 年選 1 條；長期同現行。分數＝合併前的短期公式（固定權重，不跟側邊欄滑桿）對 v2 基準分佈（data/reference_v2.parquet）的百分位；"
                            "候選、規則 B、短期 rescue 與現行相同，第二條需與第一條週期比例 ≥1.5。規則只在舊的短期 15–33／近 1 年驗證過，v2 尚未驗證，現行選線不受影響。")
                 s2 = '找不到第二條' if sh['final2'] is None else f"SMA{sh['final2']}" + ('（放寬候選）' if sh['second_source'] == 'relaxed' else '')
                 a1, a2, a3 = st.columns(3)
-                a1.markdown(f"**短期（SMA15–45，近 2 年）**\n\nv2：第一條 SMA{sh['final1']}、第二條 {s2}"); a1.caption(f"現行（SMA15–33，近 1 年）：SMA{cur['短期']['final']}")
-                a2.markdown(f"**中期（SMA46–70，近 3 年）**\n\nv2：SMA{md['final']}"); a2.caption(f"現行（SMA34–45，近 2 年）：SMA{cur['中期']['final']}")
+                a1.markdown(f"**短期（SMA15–45，近 2 年）**\n\nv2：第一條 SMA{sh['final1']}、第二條 {s2}"); a1.caption(f"現行短中期（SMA15–45，近 1 年）：SMA{cur['短中期']['final']}")
+                a2.markdown(f"**中期（SMA46–70，近 3 年）**\n\nv2：SMA{md['final']}"); a2.caption("現行沒有單獨的中期（已併入短中期 SMA15–45）")
                 a3.markdown(f"**長期（SMA46–110，近 3 年）**\n\nv2：SMA{lg['final']}（同現行）"); a3.caption(f"現行：SMA{cur['長期']['final']}")
                 b1, b2, b3 = st.columns(3)
                 b1.metric("v2 短期適合度（2 年最高分）", f"{su['short_2y']:.1f} / 100"); b2.metric("v2 短期（1 年最高分）", f"{su['short_1y']:.1f} / 100"); b3.metric("v2 中期（3 年最高分）", f"{su['mid_3y']:.1f} / 100")
-                RB2 = ref_bests('V2', ref_path('V2', MKT), ref_v2, ws, ws_key)   # 股票層級排名（只顯示）：對 v2 基準每檔的同一指標
+                RB2 = ref_bests('V2', ref_path('V2', MKT), ref_v2, score.WS, 'v2')   # 股票層級排名（只顯示）：對 v2 基準每檔的同一指標
                 b1.caption(rank_cap("短期（2 年最高分）", su['short_2y'], RB2, 'short_2y')); b2.caption(rank_cap("短期（1 年最高分）", su['short_1y'], RB2, 'short_1y')); b3.caption(rank_cap("中期（3 年最高分）", su['mid_3y'], RB2, 'mid_3y'))
                 def v2_rows(cs, cols, stars):
                     rows = [{'': stars.get(c['均線'], ''), **{k_: c[k_] for k_ in cols}} for c in cs]
@@ -212,7 +209,7 @@ with tab1:
 with st.sidebar:
     k = st.radio("檢視均線類型", KINDS, horizontal=True) if len(KINDS) > 1 else KINDS[0]
     allp = [c['均線'] for nm in R[k] for c in R[k][nm]['cands']]
-    default_p = R[k]['短期']['final']
+    default_p = R[k]['短中期']['final']
     opts = sorted(set(allp)); p = st.number_input("檢視均線（判定圖／回測）", 15, 110, default_p, 1)
     st.caption("候選：" + "、".join(map(str, opts)))
 p = int(p); Sv, Miv = S[k], Mi[k]; g = Sv[Sv.period == p].iloc[0]
@@ -223,8 +220,8 @@ with tab2:
         arr = [df[k].to_numpy(float) for k in ('open', 'high', 'low', 'close', 'volume')]; ma_ = moving_average(df.close, p, k); atr_ = data.wilder_atr(df)
         sar = sel.sar_stats(*arr[:4], atr_, ma_, N - W, cost=COST)['報酬']; lo_ = {m: bt.run(*arr, ma_, atr_, lo=N - W, mode=m, cost=COST)[0]['總報酬'] for m in ('simple', 'complex')}
         return f"{nm} 反手 {pct(sar)}　只做多 簡{pct(lo_['simple'])}/複{pct(lo_['complex'])}"
-    title = (f"{tk} {k}{p}｜分數 短{g['分數_短']:.0f} 中{g['分數_中']:.0f} 長{g['分數_長']:.0f}｜"
-             f"突破{g['p突破']:.0f} 二日{g['p二日']:.0f} 回測{g['p回測']:.0f} 雜訊{g['p雜訊']:.0f} 穿插1y/2y/3y {g['p穿插_1y']:.0f}/{g['p穿插_2y']:.0f}/{g['p穿插_3y']:.0f} 快敗2y/3y {g['p快敗_2y']:.0f}/{g['p快敗_3y']:.0f}\n"
+    title = (f"{tk} {k}{p}｜分數 短中{g['分數_短中']:.0f} 長{g['分數_長']:.0f}｜"
+             f"突破{g['p突破']:.0f} 二日{g['p二日']:.0f} 回測{g['p回測']:.0f} 雜訊{g['p雜訊']:.0f} 穿插1y/2y/3y {g['p穿插_1y']:.0f}/{g['p穿插_2y']:.0f}/{g['p穿插_3y']:.0f} 快敗1y/2y/3y {g['p快敗_1y']:.0f}/{g['p快敗_2y']:.0f}/{g['p快敗_3y']:.0f}\n"
              f"{bt_line('近1年', 252)}｜{bt_line('近2年', 504)}")
     rr = rawstats.raw_row(Miv.loc[p], rawstats.cross_counts(*cc_arrays(p, k)))
     st.markdown(f"**{k}{p} 原始統計（實際機率／比率／頻率；不是 percentile）**　突破成功率 {rr['突破成功率']}｜二日成功率 {rr['二日成功率']}｜回測成功率 {rr['回測成功率']}｜假突破比例 {rr['假突破比例']}｜"
