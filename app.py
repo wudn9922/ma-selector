@@ -73,7 +73,7 @@ with st.sidebar:
         ws_s = {k: st.slider(k, 0.0, 100.0, v * 100, 0.5, format='%.1f', key='s' + k) for k, v in short_mid.WS['短中'].items()}
         st.caption("長期（看近 3 年）")
         ws_l = {k: st.slider(k, 0, 100, int(v * 100), key='l' + k) for k, v in short_mid.WS['長'].items()}
-    gap = st.slider("候選門檻：與最高分差距 ≤（分）", 3, 30, sel.GAP, 1, help="分數與該區間最高分相差在此範圍內的均線才列為候選（彼此至少差 3、最多 5 條）；預設 15")
+    gap = st.slider("候選門檻：與最高分差距 ≤（分）", 3, 30, sel.GAP, 1, help="分數與該區間最高分相差在此範圍內的均線才列為候選（彼此至少差 3；短中期的 15–33、34–45 與長期各最多 5 條）；預設 15")
     show_v2 = st.checkbox("顯示實驗選線 v2", False, help="實驗功能（尚未驗證）：短期 SMA15–45 用近 2 年選 2 條、中期 SMA46–70 用近 3 年選 1 條，長期沿用現行；與現行選線並列比較，不取代現行結果。只支援 SMA，需要 data/reference_v2.parquet。")
     st.caption(f"基準：{len((meta or {}).get('tickers', []))} 檔，{market.reference_coverage_label(meta)}")
 # ── 均線類型與基準分佈（EMA 基準不存在就退回只顯示 SMA）──
@@ -139,8 +139,8 @@ def use_cells(u): return {'慢(天)': '—' if np.isnan(u['慢']) else f"{u['慢
 ENTRY_LABELS = ["跳空用開盤價（現行）", "固定均線門檻價"]; ENTRY_MODE = {ENTRY_LABELS[0]: 'gap_open', ENTRY_LABELS[1]: 'fixed_band'}
 tab1, tab2, tab3 = st.tabs(["候選與選擇", "判定圖", "回測"])
 with tab1:
-    st.caption(f"分數＝各項指標在 83 檔基準中的百分位加權；候選＝與最高分差 ≤{gap}、彼此差 ≥3、最多 5 條；選參數依據＝**多空反手**模擬（events_v22：一直有持倉，碰到反向邊界就反手，扣市場成本）的報酬；"
-               "最後選擇（★）：反手報酬距最佳 ≤5 個百分點者為 finalists，取結構分數（未四捨五入）最高者；完全相同才取較短的均線。短中期另有固定的低頻 safeguard：結構分第一若被 5pp 排除、但結構分比上述選擇高 ≥10 分且反手報酬距最佳 ≤10 個百分點，改選它。只做多的簡單／複雜報酬僅供參考（「回測」分頁也是只做多）。")
+    st.caption(f"分數＝各項指標在 83 檔基準中的百分位加權；候選＝與最高分差 ≤{gap}、彼此差 ≥3；選參數依據＝**多空反手**模擬（events_v22：一直有持倉，碰到反向邊界就反手，扣市場成本）的報酬；"
+               f"最後選擇（★）：反手報酬距最佳 ≤5 個百分點者為 finalists，取結構分數（未四捨五入）最高者；完全相同才取較短的均線。**短中期以 SMA15–33 優先**：先從 15–33 選出一條；34–45 選出的那條要分數高出 ≥{short_mid.PREFER_POINTS:g} 分、反手報酬也不低於它 5 個百分點以上，才改選。15–33 另有固定的低頻 safeguard：結構分第一若被 5pp 排除、但結構分比上述選擇高 ≥10 分且反手報酬距最佳 ≤10 個百分點，改選它。只做多的簡單／複雜報酬僅供參考（「回測」分頁也是只做多）。")
     st.caption("**百分位欄位**（突破、二日、回測、雜訊、糾結/穿插百分位、快敗百分位）是「相對於 83 檔基準池（reference pool）的 percentile score」，**不是發生機率**；"
                "糾結（tangle.py 的糾結次數與穿插日）已經是均線評分的一部分。實際的成功率／比率／年化頻率在每個區段下方的「原始機率／比率」展開表。BOX（箱型）尚未整合：目前 repo 沒有可執行的正式 BOX 實作。")
     st.caption(USE_NOTE)

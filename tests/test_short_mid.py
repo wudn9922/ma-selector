@@ -22,9 +22,24 @@ def test_select():
     R0, R = sel.select(DF, S0), sm.select(DF, S); check(list(R) == ['短中期', '長期'] and R['長期'] == R0['長期'], '只有短中期、長期兩段；長期結果與原本相同')
     P, s = sel.smoothed_scores(S, ranges=sm.RANGES); raw = S.sort_values('period')['分數'].to_numpy(); i = 33 - 15
     check(np.isclose(s[i], raw[i - 1:i + 2].mean()) and np.isclose(s[45 - 15], (raw[29] + 2 * raw[30]) / 3), '33／34 之間連續平滑；45／46 不跨段')
-    # 規則 B 與 rescue 獨立重算
-    c = R['短中期']['cands']; top = max(x['反手報酬'] for x in c); f = min((x for x in c if x['反手報酬'] >= top - .05), key=lambda x: (-x['結構分'], x['均線']))
-    check(R['短中期']['final'] == sel.structural_rescue(c, [x for x in c if x['反手報酬'] >= top - .05], f)['均線'], '短中期套用規則 B＋rescue')
+    # 獨立重算：兩組各自套規則 B（15–33 另有 rescue），再套「34–45 要明顯較好」
+    def rule_b(c, rescue):
+        top = max(x['反手報酬'] for x in c); fin = [x for x in c if x['反手報酬'] >= top - .05]; f = min(fin, key=lambda x: (-x['結構分'], x['均線'])); return sel.structural_rescue(c, fin, f) if rescue else f
+    n = 0
+    for seed in (42, 7, 1, 2, 3, 5):
+        d = data.normalize(synth(seed)); Sd = sm.score_table(metrics.compute_metrics(d), REF); r = sm.select(d, Sd)['短中期']; g = {}
+        for nm, lo, hi in (('短期', 15, 33), ('中期', 34, 45)): g[nm] = sel.select(d, Sd, ranges=((nm, lo, hi, 252),), smooth_ranges=sm.RANGES)[nm]['cands']
+        a, b = rule_b(g['短期'], True), rule_b(g['中期'], False); want = b if b['結構分'] >= a['結構分'] + 10 and b['反手報酬'] >= a['反手報酬'] - .05 else a; n += want is b
+        ps = [c['均線'] for c in r['cands']]; assert r['final'] == want['均線'] and r['final'] in ps and all(abs(x - y) > 2 for i, x in enumerate(ps) for y in ps[:i]), (seed, r['final'], want, ps)
+    check(True, f'6 檔合成股：最後選擇＝獨立重算、候選彼此差 >2（其中 {n} 檔選 34–45）')
+
+def test_prefer_short():
+    c = lambda p, s, r: {'均線': p, '結構分': s, '反手報酬': r}; a = c(20, 60., .10)
+    for b, w in ((c(40, 70., .10), 40), (c(40, 69.99, .50), 20), (c(40, 70., .05), 40), (c(40, 90., .04), 20)): check(sm.prefer_short(a, b)['均線'] == w, f"20（60 分、10%）對 40（{b['結構分']} 分、{b['反手報酬']:.0%}）→ SMA{w}")
+    never = lambda p: (_ for _ in ()).throw(AssertionError('不該重算')); H = lambda f, p0, s0, cs: rec._hold_sm(f, p0, cs, {**{p: 0. for p in range(15, 46)}, **{x['均線']: x['結構分'] for x in cs}, p0: s0}, never)[0]
+    check(H(20, 40, 65., [a, c(40, 65., .06)]) and not H(20, 40, 64.9, [a, c(40, 64.9, .5)]) and not H(20, 40, 80., [a, c(40, 80., .04)]), '遲滯：上次 40 → 仍高 5 分以上且報酬不差才沿用')
+    check(not H(40, 20, 60., [a, c(40, 70., .1)]), '遲滯：上次 20、這次 40 明顯較好 → 直接換')
+    check(H(20, 25, 58., [a, c(25, 58., .08), c(40, 69., .9)]) and not H(20, 25, 54.9, [a, c(25, 54.9, .1)]), '遲滯：同在 15–33 只和同組比（40 的報酬高不影響）')
     B = sm.ref_stock_bests(REF).set_index('ticker'); B0 = standardize.ref_stock_bests(REF).set_index('ticker'); check(list(B.columns) == ['短中期', '長期'] and len(B) == 83 and B['長期'].equals(B0['長期']), '基準排名：83 檔；長期與原本相同')
 
 def test_usability():
@@ -46,10 +61,10 @@ def test_json():
     check((c['slowDays'], c['fakeoutsPerYear'], c['stuckPct']) == (round(u['慢'], 1), round(u['騙'], 1), round(u['黏'] * 100, 1)), '候選附慢／騙／黏')
     prev = json.loads(json.dumps(r))
     a = rec.recommend(DF, REF, 'TEST', prev=prev)['shortMedium']; check(a['previousFinal'] == g['final'] and not a['held'] and a['final'] == g['final'], '上次相同：不需要沿用')
-    f = next(c for c in R['cands'] if c['均線'] == R['final']); top = max(c['反手報酬'] for c in R['cands'])
+    P, s = sel.smoothed_scores(S, ranges=sm.RANGES); sc = dict(zip(P.tolist(), s.tolist()))
     for c0 in R['cands']:
-        if c0 is f: continue
-        prev['shortMedium']['final'] = c0['均線']; b = rec.recommend(DF, REF, 'TEST', prev=prev)['shortMedium']; want = f['結構分'] - c0['結構分'] < rec.HYST_POINTS and c0['反手報酬'] >= top - sel.SAR_PP
+        if c0['均線'] == R['final']: continue
+        prev['shortMedium']['final'] = c0['均線']; b = rec.recommend(DF, REF, 'TEST', prev=prev)['shortMedium']; want = rec._hold_sm(R['final'], c0['均線'], R['cands'], sc, None)[0]
         check(b['held'] == want and b['final'] == (c0['均線'] if want else R['final']) and b['computedFinal'] == R['final'], f"遲滯：上次 SMA{c0['均線']} → held={want}")
     prev['scoring'] = 'x'; check(rec.recommend(DF, REF, 'TEST', prev=prev)['shortMedium']['previousFinal'] is None, '設定簽章不同：不沿用')
     v3 = {k: v for k, v in r.items() if k != 'shortMedium'}; check(rec.recommend(DF, REF, 'TEST', prev=v3)['shortMedium']['held'] is False, '上次是 VERSION 3 的檔案：正常計算')

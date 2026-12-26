@@ -26,9 +26,10 @@
 ## 網頁現行選線：短中期合併（2026-12）
 - **分段**：短中期 SMA15–45（近 1 年）、長期 SMA46–110（近 3 年）。原本的短期 15–33 與中期 34–45 合成一段；長期完全不變。程式：`core/short_mid.py`。
 - **短中期權重**：突破 12.5%、二日 10%、回測 7.5%、雜訊 7.5%、糾結/穿插 37.5%、快敗 25%（＝原本中期的權重，全部用近 1 年視窗）。候選、規則 B、rescue 的規則與門檻不變。
+- **SMA15–33 優先**：先從 15–33 照原規則選出一條；34–45 照規則 B 選出的那條，要結構分高出 ≥ 10 分（`PREFER_POINTS`，與 rescue 的 10 分相同）、反手報酬也不低於它 5 個百分點以上，才改選。沒選上的 34–45 候選仍列在候選表。
 - **實戰指標（只顯示，不影響選線）**：候選表的「慢(天)／騙(次/年)／黏線」，定義見 `core/usability.py`。
 - **原本三段保留**：`score.WS`、`select.RANGES`、`score_table()`、`select()` 的預設沒有改，regression、凍結證據、實驗選線 v2，以及 JSON 的 `short`／`medium`／`long` 都還用它。下一節描述的是原本三段；規則 B、rescue、回測方式兩者相同。
-- **JSON VERSION 4**（只多欄位）：頂層 `shortMedium`＝合併後的短中期（欄位同 `ranges` 的每一項，候選另有 `slowDays`、`fakeoutsPerYear`、`stuckPct`；遲滯規則相同）；`index.json` 每檔多 `shortMedium`（final、unsuitable、held）。Atlas 尚未讀取這個區塊，仍顯示原本的短／中／長。
+- **JSON VERSION 4**（只多欄位）：頂層 `shortMedium`＝合併後的短中期（欄位同 `ranges` 的每一項，候選另有 `slowDays`、`fakeoutsPerYear`、`stuckPct`；遲滯規則見 `recommend._hold_sm`）；`index.json` 每檔多 `shortMedium`（final、unsuitable、held）。Atlas 尚未讀取這個區塊，仍顯示原本的短／中／長。
 - 依據與限制：`experiments/short_mid_merge/report.md`。測試：`tests/test_short_mid.py`。
 
 ## Production selector（原本三段）

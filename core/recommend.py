@@ -68,8 +68,22 @@ def _hold(f, p0, lo, hi, cands, s0, best, stats0):
     c0 = next((c for c in cands if c['均線'] == p0), None) or stats0(p0)
     return c0['反手報酬'] >= max(c['反手報酬'] for c in cands) - sel.SAR_PP, c0
 
+def _hold_sm(f, p0, cands, sc, stats0):
+    """短中期的 hysteresis（15–33 優先，見 short_mid.prefer_short）：
+    同一組內（都在 15–33 或都在 34–45）＝_hold，只和同組比；上次 15–33、這次 34–45＝已達「明顯較好」，直接換；
+    上次 34–45、這次 15–33＝舊的那條仍高出 ≥ PREFER_POINTS − HYST_POINTS 分、反手報酬仍不低於 5 個百分點以上，就沿用。"""
+    (_nm, lo, hi, _W), sp = short_mid.RANGES[0], short_mid.SPLIT
+    if p0 is None or not lo <= p0 <= hi or p0 == f: return False, None
+    g = (lo, sp) if f <= sp else (sp + 1, hi)
+    if g[0] <= p0 <= g[1]: return _hold(f, p0, *g, [c for c in cands if g[0] <= c['均線'] <= g[1]], sc[p0], max(v for p, v in sc.items() if g[0] <= p <= g[1]), stats0)
+    if p0 <= sp: return False, None
+    cf = next(c for c in cands if c['均線'] == f)
+    if sc[p0] < cf['結構分'] + short_mid.PREFER_POINTS - HYST_POINTS: return False, None
+    c0 = next((c for c in cands if c['均線'] == p0), None) or stats0(p0)
+    return c0['反手報酬'] >= cf['反手報酬'] - sel.SAR_PP, c0
+
 def _short_medium(df, M, ref, kind, cost, window_mode, prev, ref_bests_sm):
-    """短中期合併選線（與網頁相同的分數與規則）；prev＝設定簽章相同的上一次 JSON 或 None（hysteresis 同 _hold）"""
+    """短中期合併選線（與網頁相同的分數與規則）；prev＝設定簽章相同的上一次 JSON 或 None（hysteresis 見 _hold_sm）"""
     nm, lo, hi, W = short_mid.RANGES[0]; S = short_mid.score_table(M, ref); r = short_mid.select(df, S, kind=kind, cost=cost, window_mode=window_mode)[nm]
     P, Ss = sel.smoothed_scores(S, ranges=short_mid.RANGES); sc = dict(zip(P.tolist(), Ss.tolist())); N = len(df); cands = list(r['cands']); f = int(r['final'])
     O, H, L, C = (df[k].to_numpy(float) for k in ('open', 'high', 'low', 'close')); atr = wilder_atr(df); piv = usability.swings(H, L, atr)
@@ -77,7 +91,7 @@ def _short_medium(df, M, ref, kind, cost, window_mode, prev, ref_bests_sm):
         a = sel.sar_stats(O, H, L, C, atr, moving_average(df.close, p, kind), max(N - W, 0), cost=cost, window_mode=window_mode)
         return {'均線': p, '結構分': sc[p], '反手報酬': a['報酬'], '反手回撤': a['回撤'], '反手勝率': a['勝率'], '反手筆數': a['筆數']}
     p0 = _prev_final(dict(ranges=[prev.get('shortMedium')]), 'shortMedium') if isinstance(prev, dict) else None; best = float(Ss[(P >= lo) & (P <= hi)].max())
-    held, c0 = _hold(f, p0, lo, hi, cands, sc.get(p0, -np.inf), best, stats0)
+    held, c0 = _hold_sm(f, p0, cands, sc, stats0)
     if held and all(c['均線'] != p0 for c in cands): cands.append(c0)
     def cand(c):
         u = usability.line_stats(O, H, L, C, atr, moving_average(df.close, c['均線'], kind), W, piv)
