@@ -23,6 +23,9 @@
   - JSON VERSION 2（只多欄位，現行欄位不變）：每個區間的 `rank`（股票層級排名，同網頁 `standardize`）、短中期候選的 `score2y`（近2年分數(參考)）、`v2`（實驗選線 v2：短期 final1／final2、中期、長期、適合度與排名；**尚未驗證，只顯示**）。需要 `data/reference_v2.parquet`，不存在就不輸出 `score2y`／`v2`。
   - JSON VERSION 3（只多欄位，VERSION 2 的欄位名稱與意義不變）：市場成本、基準池、unsuitable、hysteresis 相關欄位，見下方「市場成本、台股基準池、unsuitable、hysteresis」。
 
+## 實戰指標（只顯示，不影響選線）
+候選表的「慢(天)／騙(次/年)／黏線」：波段轉折後幾天才換到正確一側、5 根內又穿回＋影線假突破的次數、收盤貼著均線的天數比例。定義見 `core/usability.py`；測試 `tests/test_usability.py`。
+
 ## Production selector
 **Score**（`core/score.py`、`core/select.py`）：每項特徵只對基準中**同一條均線週期**的 83 個值算百分位（`pct_mode='period'`）；短期 15–33、中期 34–45、長期 46–110 **各自**做 3 點平滑（`smooth_mode='range'`，兩端補自己，不跨公式邊界）。股票層級排名（`core/standardize.py`）與實驗 v2 的百分位同樣用同週期。
 - 舊版（全部週期混在一起算百分位 `pct_mode='pooled'`＋15–110 整條平滑 `smooth_mode='whole'`）只保留給 regression／凍結證據重現（`core.select.LEGACY` 釘在 `whole`）。長均線穿越少，混在一起比會讓長均線分數機械性偏高（基準池平均長期分數 MA46 46.3 → MA110 64.8）。

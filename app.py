@@ -4,7 +4,7 @@ from urllib.parse import quote
 from pathlib import Path
 import numpy as np, pandas as pd, streamlit as st
 from core import data, metrics, score, select as sel, backtest as bt, charts, rawstats, market
-from core import score_v2, select_v2, standardize
+from core import score_v2, select_v2, standardize, usability
 from core.ma import moving_average
 from app_cache import data_fingerprint, reference_key, ref_bests
 
@@ -48,6 +48,10 @@ def rank_cap(label, x, B, col):   # 「贏過 71% 的基準股票」：x（這�
 @st.cache_data(show_spinner=False)
 def calc_score2y(tk, last, n, data_key, ws_key, ref_key, _M, _ref, _ws):   # 現行短期／中期候選表的「近2年分數(參考)」：v2 的 2 年分數（短期公式、SMA15–110 整條平滑），只顯示
     T = score_v2.score_table_v2(_M, _ref, _ws).sort_values('period'); return dict(zip(T['period'].tolist(), sel.smooth(T['分數_2y'].to_numpy()).tolist()))
+@st.cache_data(show_spinner=False)
+def calc_usability(tk, last, n, data_key, periods, W, kind, _df):   # 慢幾天／騙幾次／黏線（core/usability.py）：只顯示，不影響選線
+    O, H, L, C = (_df[k].to_numpy(float) for k in ('open', 'high', 'low', 'close')); atr = data.wilder_atr(_df); piv = usability.swings(H, L, atr)
+    return {p: usability.line_stats(O, H, L, C, atr, moving_average(_df.close, p, kind), W, piv) for p in periods}
 @st.cache_data(show_spinner="畫圖中…")
 def render(tk, last, n, data_key, p, title, kind, _df): return charts.chart_png(_df, p, title, kind=kind)
 
@@ -139,6 +143,9 @@ DAY2_NOTE = "二日成功率＝事後符合二日條件的突破，從原始突�
 RAW_NOTE = ("成功率＝成功次數／已判定次數（括號內 n＝已判定次數；n=0 顯示「— (n=0)」不顯示 0%）。突破／二日／回測／假突破使用與評分相同的近 1 年（252 根）視窗；假突破比例＝假突破次數／(假突破＋已判定突破)。"
             f"{DAY2_NOTE}"
             "糾結次數/年、穿插日/年是**年化頻率（次/年）**，不是機率；快敗率＝明顯穿越均線後 5 天內又穿回的比例（括號內 n＝明顯穿越次數）。1y／2y／3y＝近 1／2／3 年視窗。")
+USE_NOTE = (f"**慢(天)、騙(次/年)、黏線**是這條均線在該區間視窗內（短期近 1 年、中期近 2 年、長期近 3 年）的實際情況，越低越好，只供參考、不影響選線。慢＝股價波段轉折（反轉達 {usability.ZZ_ATR:g} 倍 ATR）後，平均幾天才換到正確的一側；"
+            f"騙＝5 天內又穿回的穿越，加上影線假突破；黏線＝收盤離均線不到 {usability.STUCK_ATR:g} 倍 ATR 的天數比例。")
+def use_cells(u): return {'慢(天)': '—' if np.isnan(u['慢']) else f"{u['慢']:.1f}", '騙(次/年)': f"{u['騙']:.0f}", '黏線': '—' if np.isnan(u['黏']) else f"{u['黏']*100:.0f}%"}
 ENTRY_LABELS = ["跳空用開盤價（現行）", "固定均線門檻價"]; ENTRY_MODE = {ENTRY_LABELS[0]: 'gap_open', ENTRY_LABELS[1]: 'fixed_band'}
 tab1, tab2, tab3 = st.tabs(["候選與選擇", "判定圖", "回測"])
 with tab1:
@@ -146,13 +153,14 @@ with tab1:
                "最後選擇（★）：反手報酬距最佳 ≤5 個百分點者為 finalists，取結構分數（未四捨五入）最高者；完全相同才取較短的均線。短期另有固定的低頻 safeguard：結構分第一若被 5pp 排除、但結構分比上述選擇高 ≥10 分且反手報酬距最佳 ≤10 個百分點，改選它。只做多的簡單／複雜報酬僅供參考（「回測」分頁也是只做多）。")
     st.caption("**百分位欄位**（突破、二日、回測、雜訊、糾結/穿插百分位、快敗百分位）是「相對於 83 檔基準池（reference pool）的 percentile score」，**不是發生機率**；"
                "糾結（tangle.py 的糾結次數與穿插日）已經是均線評分的一部分。實際的成功率／比率／年化頻率在每個區段下方的「原始機率／比率」展開表。BOX（箱型）尚未整合：目前 repo 沒有可執行的正式 BOX 實作。")
+    st.caption(USE_NOTE)
     if 'EMA' in KINDS:
         st.caption("EMA 結果為實驗性質：規則 B 與短期 rescue 只在 SMA 上驗證過；EMA 分數是相對於 EMA 自己的 83 檔基準分佈。")
     for k in KINDS:
         if len(KINDS) > 1: st.markdown("#### SMA" if k == 'SMA' else "#### EMA（實驗）")
         Sk, Rk, Mik = S[k], R[k], Mi[k]
         for nm, lo, hi, W in sel.RANGES:
-            r = Rk[nm]; st.markdown(f"**{nm}（{k}{lo}–{hi}，回測看近 {W//252} 年）**　最後選擇：{k}{r['final']}")
+            r = Rk[nm]; US_ = calc_usability(tk, last, N, data_key, tuple(c['均線'] for c in r['cands']), W, k, df); st.markdown(f"**{nm}（{k}{lo}–{hi}，回測看近 {W//252} 年）**　最後選擇：{k}{r['final']}")
             if max(c['反手報酬'] for c in r['cands']) <= 0:   # 用醒目的彩色文字而不是 st.warning：測試用的合成股常有這種區間，而 smoke test 把 st.warning 當成異常
                 st.markdown(f":orange[**⚠ {nm}：扣掉成本（來回 {COST*100:.3g}%）後，所有候選的多空反手報酬都 ≤ 0（最高 {pct(max(c['反手報酬'] for c in r['cands']))}）——這檔股票在這個區間沒有找到賺錢的均線，最後選擇僅供參考。**]")
             rows = []
@@ -160,6 +168,7 @@ with tab1:
                 g = Sk[Sk.period == c['均線']].iloc[0]
                 rows.append({'': '★' if c['均線'] == r['final'] else '', '均線': c['均線'], '分數(平滑)': c['分數'],
                              **({'近2年分數(參考)': round(SC2Y[c['均線']], 1)} if (SC2Y and k == 'SMA' and nm != '長期') else {}),
+                             **use_cells(US_[c['均線']]),
                              '突破': g['p突破'], '二日': g['p二日'], '回測': g['p回測'], '雜訊': g['p雜訊'],
                              '糾結/穿插百分位(1y/2y/3y)': f"{g['p穿插_1y']:.0f}/{g['p穿插_2y']:.0f}/{g['p穿插_3y']:.0f}",
                              '快敗百分位(2y/3y)': f"{g['p快敗_2y']:.0f}/{g['p快敗_3y']:.0f}",

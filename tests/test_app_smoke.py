@@ -146,6 +146,13 @@ check(list(mc.columns) == ['', '均線', '分數_3y', '反手報酬', '反手回
 check((sc[''] == '★ 第一條').sum() == 1 and (mc[''] == '★').sum() == 1 and str(sc['反手報酬'].iloc[0]).endswith('%'), '第一條／中期 final 有 ★，報酬為百分比格式')
 # 與直接呼叫 select_v2 比對（同一檔合成股、同一基準）
 dfa = data.normalize(synth(int(hashlib.md5('AAPL'.encode()).hexdigest(), 16) % 10000)); Ma = metrics.compute_metrics(dfa); wsd = {'短': score.WS['短'], '長': score.WS['長']}
+# 實戰指標三欄＝直接呼叫 core/usability.py（短期近 1 年、中期近 2 年、長期近 3 年）
+from core import usability; from core.ma import moving_average
+_a = [dfa[c].to_numpy(float) for c in ('open', 'high', 'low', 'close')]; _atr = data.wilder_atr(dfa)
+for t, W in zip(cand_tabs, (252, 504, 756)):
+    us = [usability.line_stats(*_a, _atr, moving_average(dfa.close, int(p)), W) for p in t['均線']]
+    check(list(t['慢(天)']) == ['—' if u['慢'] != u['慢'] else f"{u['慢']:.1f}" for u in us] and list(t['騙(次/年)']) == [f"{u['騙']:.0f}" for u in us] and list(t['黏線']) == [f"{u['黏']*100:.0f}%" for u in us], f'慢／騙／黏線三欄正確（{W} 根）')
+check(any('不影響選線' in c.value and '黏線' in c.value for c in av.caption), '有三個實戰指標的說明')
 Ra = sel.select(dfa, score.score_table(Ma, pd.read_parquet(ROOT / 'data/reference.parquet'), wsd)); V = select_v2.select_v2(dfa, Ma, pd.read_parquet(v2_ref), ws=wsd, gap=sel.GAP, kind='SMA', long_result=Ra['長期'])
 txt = ' '.join(m.value for m in av.markdown); s1, s2 = V['短期']['final1'], V['短期']['final2']
 check(f"第一條 SMA{s1}" in txt and (f"第二條 SMA{s2}" in txt if s2 is not None else '找不到第二條' in txt) and f"v2：SMA{V['中期']['final']}" in txt and f"v2：SMA{V['長期']['final']}" in txt, f'摘要與 select_v2 相同：短 {s1}/{s2}、中 {V["中期"]["final"]}、長 {V["長期"]["final"]}')

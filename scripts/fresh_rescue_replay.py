@@ -46,8 +46,14 @@ def sealed_reference():
     assert hashlib.sha256(blob).hexdigest() == want, 'commit A 的 reference 與 freeze manifest 不一致'
     return blob
 
+def sealed_quickfail(xs, lo, N, h=5):
+    """封存時（PR #15 之前）的快敗定義：視窗內所有明顯穿越都計入分母，不排除最後 h 根尚未成熟者"""
+    xw = [i for i, t in enumerate(xs) if t >= lo]
+    return len(xw), sum(i + 1 < len(xs) and xs[i + 1] - xs[i] <= h for i in xw), 0
+
 def one(tk):
     from core import data, metrics, score, select as sel
+    metrics.quickfail_counts = sealed_quickfail                               # 只在這個重播腳本的子行程內；production 不受影響
     rel = f'experiments/rescue_validation/raw_outputs/{tk}/bars.csv'
     blob = subprocess.run(['git', 'show', f'{RAW_COMMIT}:{rel}'], cwd=ROOT, capture_output=True, check=True).stdout
     assert hashlib.sha256(blob).digest() == hashlib.sha256((ROOT / rel).read_bytes()).digest(), f'{tk} bars.csv 與 commit A 不同'
