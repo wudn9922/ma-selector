@@ -5,12 +5,17 @@ from pathlib import Path
 import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, market, metrics, score, select as sel, score_v2, select_v2, standardize
+from core import data, market, metrics, score, select as sel, score_v2, select_v2, standardize, short_rule
 from core.recommend import recommend, MIN_BARS
 import build_recommendations as br
 def check(cond, msg): print(('PASS ' if cond else 'FAIL ') + msg); assert cond, msg
 REF = pd.read_parquet(ROOT / 'data' / 'reference.parquet'); REF_V2 = pd.read_parquet(ROOT / 'data' / 'reference_v2.parquet')
 RAW = ROOT / 'experiments' / 'rescue_validation' / 'raw_outputs'; BASE_COMMIT = '1507391'      # BASE_COMMIT：加入 VERSION 3 之前的 HEAD（VERSION 2 的 recommend）
+
+def short_expect(df, ticker, ref=REF):
+    """批次的短期結果直接用 short_rule 算（新權重＋重播沿用）→ (分數表, apply 後的短期)"""
+    ws = short_rule.weights(); cost = market.cost_of(ticker); S = score.score_table(metrics.compute_metrics(df), ref, ws)
+    return S, short_rule.apply(df, S, sel.select(df, S, cost=cost), ref, ws, cost=cost)['短期']
 
 def test_matches_production_select():
     df = data.normalize(synth(42)); r = recommend(df, REF, 'TEST', reference_asof='2026-09-24')
@@ -39,6 +44,7 @@ def test_batch_script():
         check(record['ticker'] == 'SHORT' and record['bars'] == 200 and bool(record['checkedAt']), '記錄資料不足的根數與檢查日')
         short = [s for s in idx['symbols'] if s['ticker'] == 'SHORT'][0]; check(not short['fresh'] and short['asof'] == '2026-01-02', '失敗的股票沿用上一次的檔案')
         r = json.loads((out / '2330.TW.json').read_text()); check(r['ticker'] == '2330.TW' and len(r['ranges']) == 3, '台股代號檔名與內容')
+        check(r['version'] == 4 and r['shortRule'] == short_rule.RULE_ID and idx['version'] == 4 and idx['shortRule'] == short_rule.RULE_ID and idx['shortKeepPoints'] == 10.0, '批次輸出 VERSION 4、shortRule、index 的 shortKeepPoints')
         check('v2' in r and 'rank' in r['ranges'][0] and 'score2y' in r['ranges'][0]['candidates'][0] and idx['referenceV2Asof'], '批次輸出含排名、近2年分數、v2')
         br.main(['--tickers', 'SHORT', '--bars-dir', str(bars), '--out', str(out), '--workers', '1'])
         idx_path = out / 'index.json'
@@ -137,22 +143,33 @@ def test_batch_hysteresis_end_to_end():
             if cut == 21: (out / f'{TK[1]}.json').write_text('not json{')                        # 讀不了的舊檔 → 當成沒有（不當機）
             br.main(['--tickers', *TK, '--bars-dir', str(tmp / f'b{cut}'), '--out', str(out), '--workers', '2']); hist.append({tk: _read(out, tk) for tk in TK})
         br.main(['--tickers', *TK, '--bars-dir', str(tmp / 'b0'), '--out', str(ctl), '--workers', '2'])        # 對照：完整資料、沒有舊輸出
-        c0 = {tk: _read(ctl, tk) for tk in TK}; r1, r2, r3 = hist; held_n = 0
-        check(all(g['held'] is False and g['previousFinal'] is None and g['final'] == g['computedFinal'] for tk in TK for g in r1[tk]['ranges']), '第一次（沒有舊輸出）：沒有 held、previousFinal 是 null、final＝computedFinal')
-        check(all(g['held'] is False and g['previousFinal'] is None for g in r2[TK[1]]['ranges']), f'{TK[1]} 的舊檔讀不了 → 當成沒有舊輸出')
+        c0 = {tk: _read(ctl, tk) for tk in TK}; r1, r2, r3 = hist; held_n = 0; short_held = 0
+        want = []      # 每次月更、每檔的短期結果：只看當次資料（不看上次的檔案）
+        for cut in cuts:
+            want.append({})
+            for tk in TK:
+                a = short_expect(data.normalize(pd.read_csv(tmp / f'b{cut}' / f'{tk}.csv')), tk)[1]; want[-1][tk] = (int(a['final']), int(a['computed']), bool(a['held']))
+        short = lambda r: (r['ranges'][0]['final'], r['ranges'][0]['computedFinal'], r['ranges'][0]['held'])
+        for i, run in enumerate(hist):
+            for tk in TK: check(run[tk]['ranges'][0]['key'] == 'short' and short(run[tk]) == want[i][tk], f'{tk} 第 {i + 1} 次短期（final, computedFinal, held）＝short_rule：{want[i][tk]}')
+        check(all(g['previousFinal'] is None for tk in TK for g in r1[tk]['ranges']) and all(g['held'] is False and g['final'] == g['computedFinal'] for tk in TK for g in r1[tk]['ranges'][1:]), '第一次（沒有舊輸出）：previousFinal 是 null；中長期沒有 held、final＝computedFinal')
+        check(all(g['previousFinal'] is None for g in r2[TK[1]]['ranges']) and all(g['held'] is False for g in r2[TK[1]]['ranges'][1:]), f'{TK[1]} 的舊檔讀不了 → 當成沒有舊輸出')
         for step, (prv, cur) in enumerate(((r1, r2), (r2, r3)), 2):
             for tk in TK:
                 if step == 2 and tk == TK[1]: continue
                 for gp, g in zip(prv[tk]['ranges'], cur[tk]['ranges']):
                     check(g['previousFinal'] == gp['final'], f"{tk} {g['key']} 第 {step} 次：previousFinal ＝ 上一次發佈的 final（{gp['final']}）")
-                    check(g['final'] == (g['previousFinal'] if g['held'] else g['computedFinal']) and any(c['period'] == g['final'] for c in g['candidates']) and g['min'] <= g['final'] <= g['max'], f"{tk} {g['key']} 第 {step} 次：held → final＝舊 final，否則＝computedFinal；final 在 candidates 裡")
-                    held_n += g['held']
+                    ok = g['held'] == (g['final'] != g['computedFinal']) if g['key'] == 'short' else g['final'] == (g['previousFinal'] if g['held'] else g['computedFinal'])   # 短期沿用的是重播出的線，不是上次的 final
+                    check(ok and any(c['period'] == g['final'] for c in g['candidates']) and g['min'] <= g['final'] <= g['max'], f"{tk} {g['key']} 第 {step} 次：held 與 final／computedFinal 一致；final 在 candidates 裡")
+                    if g['key'] == 'short': short_held += g['held']
+                    else: held_n += g['held']
         for tk in TK:   # computedFinal 就是沒有 hysteresis 的結果（對照組），其餘欄位（候選、分數）與對照組逐項相同
-            check([g['computedFinal'] for g in r3[tk]['ranges']] == _fin(c0[tk]) and all(g['held'] is False for g in c0[tk]['ranges']), f'{tk}：最後一次的 computedFinal ＝ 沒有舊輸出時的 final（{_fin(c0[tk])}）')
+            check([g['computedFinal'] for g in r3[tk]['ranges'][1:]] == _fin(c0[tk])[1:] and all(g['held'] is False for g in c0[tk]['ranges'][1:]), f'{tk}：最後一次的中長期 computedFinal ＝ 沒有舊輸出時的 final（{_fin(c0[tk])[1:]}）')
+            check({k: v for k, v in r3[tk]['ranges'][0].items() if k != 'previousFinal'} == {k: v for k, v in c0[tk]['ranges'][0].items() if k != 'previousFinal'}, f'{tk}：短期整個區間（final、held、候選）與沒有舊輸出時相同')
             check(all(a['best'] == b['best'] and a['candidates'][:len([c for c in b['candidates']])] == b['candidates'] for a, b in zip(r3[tk]['ranges'], c0[tk]['ranges'])) and r3[tk]['suitability'] == c0[tk]['suitability'], f'{tk}：候選、分數、適合度與對照組相同（held 時只在尾端多一條舊 final）')
-        print(f'# 三次月更共 {held_n} 個區間沿用了舊 final')
+        print(f'# 三次月更共 {held_n} 個中長期區間沿用了舊 final；短期沿用重播的舊線 {short_held} 次')
         idx = json.loads((out / 'index.json').read_text()); s = {x['ticker']: x for x in idx['symbols']}
-        check(idx['version'] == 3 and idx['kind'] == 'SMA' and idx['scoring'] == 'period+range+mark_to_market' and idx['costPct'] == {'TW': 0.585, 'US': 0.1} and idx['hystPoints'] == 5.0 and idx['referenceAsofTW'] == _tw_asof() and idx['updated'] == len(TK), f"index.json：version 3、scoring、costPct、hystPoints（保留原有鍵）")
+        check(idx['version'] == 4 and idx['shortRule'] == short_rule.RULE_ID and idx['shortKeepPoints'] == 10.0 and idx['kind'] == 'SMA' and idx['scoring'] == 'period+range+mark_to_market' and idx['costPct'] == {'TW': 0.585, 'US': 0.1} and idx['hystPoints'] == 5.0 and idx['referenceAsofTW'] == _tw_asof() and idx['updated'] == len(TK), f"index.json：version 4、shortRule、shortKeepPoints、scoring、costPct、hystPoints（保留原有鍵）")
         check(all(s[tk]['final'] == dict(zip(('short', 'medium', 'long'), _fin(r3[tk]))) and s[tk]['market'] == 'US' and s[tk]['referencePool'] == 'US' and s[tk]['fresh'] and set(s[tk]['held']) == {'short', 'medium', 'long'} == set(s[tk]['unsuitable'])
                   and s[tk]['held'] == {g['key']: g['held'] for g in r3[tk]['ranges']} for tk in TK), 'index.json 的 symbols：final／market／referencePool／held／unsuitable')
         check(set(idx) >= {'version', 'kind', 'generatedAt', 'referenceAsof', 'referenceV2Asof', 'requested', 'updated', 'symbols', 'failed'}, '保留原本的 index.json 鍵')
@@ -189,6 +206,10 @@ def test_worker_loads_each_pool_once_and_uses_tw_pool():
             check(rt['referencePool'] == 'TW' and rt['referenceAsof'] == 'TW-ASOF' and rt['v2']['referencePool'] == 'TW' and rt['ranges'][0]['rank']['n'] == len(tw_ref.ticker.unique()) == 40, f"台股 ticker：referencePool TW、referenceAsof 取台股 json、排名對 40 檔台股池（n={rt['ranges'][0]['rank']['n']}）")
             check(ru['referencePool'] == 'US' and ru['referenceAsof'] != 'TW-ASOF' and ru['ranges'][0]['rank']['n'] == 83, '美股 ticker 仍用美股池（83 檔）')
             check([c['period'] for c in rt['ranges'][0]['candidates']] != [] and (rt['ranges'][0]['best'], rt['suitability']) != (ru['ranges'][0]['best'], ru['suitability']), '台股池與美股池的分數不同（確實換了基準）')
+            for r_, tk_, ref_ in ((rt, '2330.TW', tw_ref), (ru, 'ADM', REF)):
+                S, a = short_expect(data.normalize(pd.read_csv(bd / f'{tk_}.csv')), tk_, ref_); B = standardize.ref_stock_bests(ref_, short_rule.weights()); b = standardize.range_bests(S)
+                pc, n = standardize.rank_pct(B['短期'].to_numpy(float), b['短期']); g = r_['ranges'][0]
+                check(g['rank'] == dict(best=round(b['短期'], 1), pct=round(pc, 1), n=n) and g['final'] == a['final'], f"{tk_}：批次短期排名與 final 用短期新權重（{g['rank']}）")
             (tmp / 'data' / 'reference_tw_v2.parquet').unlink(); br._init(str(bd), None); P = br._POOLS
             check(P['TW'][0]['pool'] == 'TW' and P['TW'][1] is P['US'][1], '只有台股 SMA 池：v2 退回美股 v2（同一個物件）')
         finally: br.ROOT = old_root; br.pd.read_parquet = o_load
