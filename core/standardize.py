@@ -14,7 +14,8 @@ def scores_from_features(F, ref, ws=None, pct_mode=PCT_MODE):
     for k in ('突破', '二日', '回測', '雜訊'): P['p' + k] = pr[k]
     for y in ('1y', '2y', '3y'):
         P[f'p穿插_{y}'] = (pr[f'tg_{y}'] + pr[f'qd_{y}']) / 2; P[f'p快敗_{y}'] = pr[f'快敗_{y}']
-    med = {k: (ws['短'].get(k, 0) + ws['長'].get(k, 0)) / 2 for k in set(ws['短']) | set(ws['長'])}
+    mid = ws.get('中短', ws['短'])   # 中期混合用的短期權重；沒給＝同短期（原行為）
+    med = {k: (mid.get(k, 0) + ws['長'].get(k, 0)) / 2 for k in set(mid) | set(ws['長'])}
     def comp(w, y):
         return sum(v * (P[f'p穿插_{y}'] if k == '穿插' else (P[f'p快敗_{y}'] if k == '快敗' else P['p' + k])) for k, v in w.items())
     P['分數_短'] = comp(ws['短'], '1y'); P['分數_長'] = comp(ws['長'], '3y'); P['分數_中'] = comp(med, '2y')

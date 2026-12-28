@@ -5,7 +5,7 @@ import sys, hashlib
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, market, select as sel
+from core import data, market, select as sel, short_rule
 data.fetch_yahoo = lambda tk: data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))   # 沙盒連不到 Yahoo
 from streamlit.testing.v1 import AppTest
 
@@ -17,6 +17,9 @@ check(not at.exception, '首次載入（預設 AAPL）沒有例外')
 check(not at.error, '沒有 st.error')
 gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]
 check(gap.value == sel.GAP == 15 and gap.min == 3 and gap.max == 30, f'gap 滑桿預設 {gap.value}、範圍 {gap.min}–{gap.max}')
+sv = {x.key: x.value for x in at.sidebar.slider if x.key and x.key.startswith('s')}
+check(sv == {'s突破': 25, 's二日': 0, 's回測': 15, 's雜訊': 25, 's穿插': 35}, f'短期權重滑桿預設＝short_rule.WS_SHORT：{sv}')
+check({x.key: x.value for x in at.sidebar.slider if x.key and x.key.startswith('l')} == {'l快敗': 50, 'l穿插': 50}, '長期權重滑桿預設不變')
 labels = [m.label for m in at.metric]; check('短期最後選擇' in labels and '長期最後選擇' in labels, f'最後選擇指標存在：{[ (m.label, m.value) for m in at.metric[2:4]]}')
 final15 = [m.value for m in at.metric if m.label == '短期最後選擇'][0]
 tables = [d for d in at.dataframe]; check(len(tables) >= 3, f'候選表（短／中／長）{len(tables)} 張')
@@ -146,7 +149,8 @@ check(list(mc.columns) == ['', '均線', '分數_3y', '反手報酬', '反手回
 check((sc[''] == '★ 第一條').sum() == 1 and (mc[''] == '★').sum() == 1 and str(sc['反手報酬'].iloc[0]).endswith('%'), '第一條／中期 final 有 ★，報酬為百分比格式')
 # 與直接呼叫 select_v2 比對（同一檔合成股、同一基準）
 dfa = data.normalize(synth(int(hashlib.md5('AAPL'.encode()).hexdigest(), 16) % 10000)); Ma = metrics.compute_metrics(dfa); wsd = {'短': score.WS['短'], '長': score.WS['長']}
-Ra = sel.select(dfa, score.score_table(Ma, pd.read_parquet(ROOT / 'data/reference.parquet'), wsd)); V = select_v2.select_v2(dfa, Ma, pd.read_parquet(v2_ref), ws=wsd, gap=sel.GAP, kind='SMA', long_result=Ra['長期'])
+refm = pd.read_parquet(ROOT / 'data/reference.parquet'); wsm = short_rule.weights(); Sm = score.score_table(Ma, refm, wsm)   # 現行：短期新權重＋沿用；v2 用原權重 wsd
+Ra = short_rule.apply(dfa, Sm, sel.select(dfa, Sm), refm, wsm); V = select_v2.select_v2(dfa, Ma, pd.read_parquet(v2_ref), ws=wsd, gap=sel.GAP, kind='SMA', long_result=Ra['長期'])
 txt = ' '.join(m.value for m in av.markdown); s1, s2 = V['短期']['final1'], V['短期']['final2']
 check(f"第一條 SMA{s1}" in txt and (f"第二條 SMA{s2}" in txt if s2 is not None else '找不到第二條' in txt) and f"v2：SMA{V['中期']['final']}" in txt and f"v2：SMA{V['長期']['final']}" in txt, f'摘要與 select_v2 相同：短 {s1}/{s2}、中 {V["中期"]["final"]}、長 {V["長期"]["final"]}')
 cap = ' '.join(c.value for c in av.caption); check(f"SMA{Ra['短期']['final']}" in cap and f"SMA{Ra['中期']['final']}" in cap and f"現行：SMA{Ra['長期']['final']}" in cap, '旁邊列出現行選線的短／中／長 final')
@@ -171,7 +175,7 @@ def rank_caps_v2(a): return [(m.group(1), int(m.group(2)), int(m.group(3))) for 
 HELP = '基準＝83 檔大型股，排名＝這檔的區間最高分（平滑後）在 83 檔各自的區間最高分中贏過幾 %；只是參考，不影響選線。'
 def pc0(B, c, x): return int(f"{sd.rank_pct(B[c].to_numpy(float), x)[0]:.0f}")   # 同 app 的 {:.0f} 顯示
 def got(caps): return [(b, pc, n) for _l, b, pc, n in caps]
-refa = pd.read_parquet(ROOT / 'data/reference.parquet'); Ba = sd.ref_stock_bests(refa, wsd); Sa = score.score_table(Ma, refa, wsd); ba = sd.range_bests(Sa)
+refa = pd.read_parquet(ROOT / 'data/reference.parquet'); Ba = sd.ref_stock_bests(refa, wsm); Sa = score.score_table(Ma, refa, wsm); ba = sd.range_bests(Sa)
 ar = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
 check(not ar.exception and not ar.error and not ar.warning, '股票層級排名：預設載入沒有例外／錯誤／警告')
 caps = rank_caps(ar); check([c[0] for c in caps] == ['短期', '中期', '長期'], f'現行：短／中／長各有一句排名 caption：{[c.value for c in ar.caption if "贏過" in c.value]}')
@@ -188,11 +192,13 @@ check(vm2['v2 短期適合度（2 年最高分）'] == f"{su['short_2y']:.1f} / 
 check(len(rank_caps(ar)) == 3 and got(rank_caps(ar)) == got(caps), '勾選 v2 後現行排名 caption 不變')
 # 改權重：基準分佈重算，排名跟著 ws 走
 sl = [x for x in ar.sidebar.slider if x.key == 's突破'][0]; sl.set_value(60).run(); check(not ar.exception, '調整權重後沒有例外')
-ws2 = {'短': {k: (60 if k == '突破' else int(v * 100)) / 100 for k, v in score.WS['短'].items()}, '長': {k: int(v * 100) / 100 for k, v in score.WS['長'].items()}}
+ws2 = short_rule.weights({k: (60 if k == '突破' else int(v * 100)) / 100 for k, v in short_rule.WS_SHORT.items()}, {k: int(v * 100) / 100 for k, v in score.WS['長'].items()})
 Bw = sd.ref_stock_bests(refa, ws2); bw = sd.range_bests(score.score_table(Ma, refa, ws2))
 check(got(rank_caps(ar)) == [(round(bw[c], 1), pc0(Bw, c, bw[c]), 83) for c in ('短期', '中期', '長期')], f'調權重後 caption 等於以新權重直接 standardize：{got(rank_caps(ar))}')
+check(rank_caps_v2(ar) == c2 and {m.label: m.value for m in ar.metric}['v2 短期適合度（2 年最高分）'] == vm2['v2 短期適合度（2 年最高分）'], '短期滑桿不影響實驗選線 v2（仍用原本的短期權重）')
+check(bw['中期'] == ba['中期'] and bw['長期'] == ba['長期'], '短期滑桿不影響中期、長期')
 # 並列模式（SMA 對 SMA 基準 83 檔、EMA 對自己的 EMA 基準）
-ref_ema_df = pd.read_parquet(ema_ref); Me = metrics.compute_metrics(dfa, kind='EMA'); Se = score.score_table(Me, ref_ema_df, wsd); be = sd.range_bests(Se); Be = sd.ref_stock_bests(ref_ema_df, wsd)
+ref_ema_df = pd.read_parquet(ema_ref); Me = metrics.compute_metrics(dfa, kind='EMA'); Se = score.score_table(Me, ref_ema_df, wsm); be = sd.range_bests(Se); Be = sd.ref_stock_bests(ref_ema_df, wsm)
 ap = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run(); kind_radio_ = [r for r in ap.sidebar.radio if r.label == '均線類型'][0]; kind_radio_.set_value('SMA＋EMA 並列').run()
 cp = rank_caps(ap); check(not ap.exception and not ap.error and len(cp) == 6 and [c[0] for c in cp] == ['短期（SMA）', '中期（SMA）', '長期（SMA）', '短期（EMA）', '中期（EMA）', '長期（EMA）'], f'並列：SMA、EMA 各 3 句排名：{[c[0] for c in cp]}')
 check(got(cp[:3]) == got(caps) and got(cp[3:]) == [(round(be[c], 1), pc0(Be, c, be[c]), 6) for c in ('短期', '中期', '長期')], f'EMA 對自己的 EMA 基準排名（n=6），SMA 對 83 檔：{got(cp[3:])}')
@@ -208,20 +214,42 @@ has_tw = (ROOT / 'data' / 'reference_tw.parquet').exists(); line = cap_line(a_tw
 check(not a_tw.exception and len(line) == 1 and '每筆來回 0.585%' in line[0] and '證交稅' in line[0] and ('基準池：台股' if has_tw else '基準池：美股（找不到台股基準') in line[0], f'台股：說明列（成本 0.585%、基準池{"台股" if has_tw else "退回美股"}）{line}')
 check(len(cost_input(a_tw)) == 1 and abs(cost_input(a_tw)[0].value - 0.585) < 1e-9, '台股：回測分頁的成本預設 0.585%')
 dtw = data.normalize(synth(int(hashlib.md5('2330.TW'.encode()).hexdigest(), 16) % 10000))
-Rtw = sel.select(dtw, score.score_table(metrics.compute_metrics(dtw), pd.read_parquet(ROOT / 'data' / ('reference_tw.parquet' if has_tw else 'reference.parquet'))), cost=market.COSTS['TW'])
+reft = pd.read_parquet(ROOT / 'data' / ('reference_tw.parquet' if has_tw else 'reference.parquet')); Stw = score.score_table(metrics.compute_metrics(dtw), reft, wsm)
+Rtw = short_rule.apply(dtw, Stw, sel.select(dtw, Stw, cost=market.COSTS['TW']), reft, wsm, cost=market.COSTS['TW'])
 check(any(f"最後選擇：SMA{Rtw['短期']['final']}" in m.value for m in a_tw.markdown), f"台股：選擇用台股成本計算（短期 SMA{Rtw['短期']['final']}）")
 a_etf = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a_etf.query_params['ticker'] = '0050.TW'; a_etf.run()
 check(not a_etf.exception and any('每筆來回 0.385%' in v and '證交稅 0.1%' in v for v in cap_line(a_etf)), '已核對的台股 ETF：說明及回測採 0.385%')
 check(len(cost_input(a_etf)) == 1 and abs(cost_input(a_etf)[0].value - 0.385) < 1e-9, '台股 ETF 回測成本預設 0.385%')
+# ── 短期沿用舊線：沿用時顯示說明、最後選擇是舊線且列在候選表；沒沿用不顯示 ──
+def keep_caps(a): return [c.value for c in a.caption if c.value.startswith('沿用舊線')]
+def us_expect(tk):
+    d = data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000)); S_ = score.score_table(metrics.compute_metrics(d), refm, wsm)
+    return sel.select(d, S_)['短期']
+def keep_page(tk, pick):
+    o = short_rule.replay; short_rule.replay = pick
+    try: a = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a.query_params['ticker'] = tk; a.run()
+    finally: short_rule.replay = o
+    return a
+r0 = us_expect('HELD'); old = next(p for p in range(15, 34) if p not in [c['均線'] for c in r0['cands']])
+a_h = keep_page('HELD', lambda *a, **k: old); t0 = [t.value for t in a_h.dataframe if '反手報酬(選參數)' in t.value.columns][0]
+check(not a_h.exception and not a_h.error, '沿用舊線的頁面沒有例外')
+check([m.value for m in a_h.metric if m.label == '短期最後選擇'] == [f'SMA{old}'] and old in [int(x) for x in t0['均線']] and len(t0) == len(r0['cands']) + 1, f'沿用的 SMA{old} 是最後選擇，且補進短期候選表')
+check(len(keep_caps(a_h)) == 1 and f"新算的是 SMA{r0['final']}" in keep_caps(a_h)[0] and f'沒有比 SMA{old} 高出 10 分' in keep_caps(a_h)[0], f'沿用說明：{keep_caps(a_h)}')
+r1 = us_expect('SAME'); a_s = keep_page('SAME', lambda *a, **k: int(r1['final']))
+check(not a_s.exception and not keep_caps(a_s) and [m.value for m in a_s.metric if m.label == '短期最後選擇'] == [f"SMA{r1['final']}"], '沒有沿用：沒有說明，最後選擇＝新算的線')
+check(len(keep_caps(a_us)) == int(Ra['短期']['held']), '預設 AAPL：有沿用才顯示說明（不 patch，與 short_rule 一致）')
 _orig_select = sel.select
 def _all_losing(*a, **k):
     R_ = _orig_select(*a, **k)
     for nm in R_:
         for c in R_[nm]['cands']: c['反手報酬'] = -abs(c['反手報酬']) - 0.01
     return R_
-sel.select = _all_losing
+_orig_cand = short_rule._candidate
+def _losing_cand(*a, **k):   # 沿用的舊線是另外補進候選的（不經過 select），也要一起改成賠錢
+    c = _orig_cand(*a, **k); c['反手報酬'] = -abs(c['反手報酬']) - 0.01; return c
+sel.select = _all_losing; short_rule._candidate = _losing_cand
 try: a_lose = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); a_lose.query_params['ticker'] = 'LOSS'; a_lose.run()
-finally: sel.select = _orig_select
+finally: sel.select = _orig_select; short_rule._candidate = _orig_cand
 warn = [m.value for m in a_lose.markdown if '所有候選的多空反手報酬都 ≤ 0' in m.value]
 check(not a_lose.exception and len(warn) == 3 and all('⚠' in w for w in warn), f'三個區間候選報酬都 ≤ 0 → 各顯示一則醒目警告（{len(warn)} 則）')
 print('ALL PASS')

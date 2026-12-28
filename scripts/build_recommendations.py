@@ -1,5 +1,5 @@
 """批次產生「建議均線」JSON（給 my-stock-screener 的 Atlas 圖表讀）：每檔一個 <ticker>.json＋index.json
-流程與網頁預設完全相同（core/recommend.py）；不改任何規則。
+流程與網頁預設完全相同（core/recommend.py；短期用 core/short_rule.py）。
 用法：python scripts/build_recommendations.py --from-dir ../data --out ../docs/report/ma-selector [--workers 4] [--bars-dir 快取] [--limit 20]
   --from-dir：用目錄內 *.csv 的檔名當股票清單（略過 ^ 開頭的指數）；--tickers：直接列代號
   --bars-dir：從該目錄讀 <ticker>.csv（time/date,open,high,low,close,volume），沒有才抓 Yahoo 5 年日K
@@ -15,8 +15,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import data, standardize, market
-from core.recommend import recommend, VERSION, HYST_POINTS, scoring_id
+from core import data, standardize, market, short_rule
+from core.recommend import recommend, VERSION_SHORT_RULE as VERSION, HYST_POINTS, scoring_id
 ROOT = Path(__file__).resolve().parents[1]; SAFE = re.compile(r'^[A-Z0-9][A-Z0-9.\-]{0,31}$')
 INSUFFICIENT_COOLDOWN_DAYS = 90
 _POOLS = {}; _BARS = _OUT = None     # _POOLS：{'US'|'TW': (sma 池 dict, v2 池 dict 或 None)}；每個 worker 只載入一次，台股池不存在就與美股共用同一份（不重算）
@@ -26,7 +26,7 @@ def _load(path, v2, pool):
     if not f.exists(): return None
     ref = pd.read_parquet(f)
     return dict(pool=pool, ref=ref, meta=json.loads(f.with_suffix('.json').read_text()) if f.with_suffix('.json').exists() else {},
-                bests=standardize.ref_stock_bests_v2(ref) if v2 else standardize.ref_stock_bests(ref))   # 股票層級排名用：基準每檔的區間最高分
+                bests=standardize.ref_stock_bests_v2(ref) if v2 else standardize.ref_stock_bests(ref, short_rule.weights()))   # 股票層級排名用：基準每檔的區間最高分
 
 def _init(bars_dir, out_dir=None):
     global _POOLS, _BARS, _OUT
@@ -56,7 +56,7 @@ def work(tk):
         sma, v2 = _POOLS[market.market_of(tk)]
         bars = _bars(tk)
         r = recommend(bars, sma['ref'], tk, reference_asof=sma['meta'].get('asof'), ref_bests=sma['bests'], ref_v2=v2 and v2['ref'], ref_bests_v2=v2 and v2['bests'],
-                      prev=_prev(tk), ref_pool=sma['pool'], ref_pool_v2=v2 and v2['pool'])
+                      prev=_prev(tk), ref_pool=sma['pool'], ref_pool_v2=v2 and v2['pool'], short_rule=True)
         return tk, r, None, None if r else len(bars)
     except Exception as e: return tk, None, f'{type(e).__name__}: {e}'[:200], None
 
@@ -183,7 +183,7 @@ def main(argv=None):
             print(f'{tk} 舊檔未納入索引：格式或讀取失敗；保留原檔', flush=True)
     asof = lambda name: json.loads((ROOT / 'data' / name).read_text()).get('asof') if (ROOT / 'data' / name).exists() else None
     index = dict(version=VERSION, kind='SMA', generatedAt=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), referenceAsof=asof('reference.json'), referenceAsofTW=asof('reference_tw.json'),
-                 referenceV2Asof=asof('reference_v2.json'), costPct={m: round(c * 100, 4) for m, c in market.COSTS.items()}, scoring=scoring_id(), hystPoints=HYST_POINTS,
+                 referenceV2Asof=asof('reference_v2.json'), costPct={m: round(c * 100, 4) for m, c in market.COSTS.items()}, scoring=scoring_id(), hystPoints=HYST_POINTS, shortRule=short_rule.RULE_ID, shortKeepPoints=short_rule.KEEP_POINTS,
                  requested=len(tks), processed=len(todo), updated=len(results), refresh=batch, symbols=symbols,
                  failed=[dict(ticker=k, reason=v) for k, v in sorted(errors.items())],
                  insufficient=[record for tk, record in sorted(insufficient.items()) if a.no_prune or tk in keep])

@@ -1,4 +1,5 @@
-"""單一股票的「建議均線」摘要（給 Atlas 圖表用的 JSON）：與網頁預設完全相同的 production 流程
+"""單一股票的「建議均線」摘要（給 Atlas 圖表用的 JSON）。批次以 short_rule=True 呼叫，與網頁預設相同：短期用 core/short_rule.py（權重＋重播沿用，held＝沿用較早的線），輸出 VERSION 4、多 shortRule；
+不傳 short_rule 時是原本的流程
 （SMA、預設權重、gap=15、多空反手、規則 B＋短期 STRUCTURAL_RESCUE_10PT_10PP），只是把結果整理成可序列化的 dict。
 不改任何規則；資料不足（< MIN_BARS 根）回傳 None。
 VERSION 3（只多欄位，VERSION 2 的欄位名稱與意義不變）：market／costPct（回測用的來回成本，%；台股普通股 0.585、已確認台灣股票 ETF 0.385、美股 0.1，見 core/market.py）／referencePool（分數對哪個基準池排名）／
@@ -8,13 +9,14 @@ VERSION 2 另附（只顯示，與網頁同源）：股票層級排名（core/st
 這三項需要對應的基準（ref_bests／ref_v2／ref_bests_v2）；沒給就不輸出該欄，production 欄位逐項不變。"""
 import math
 import numpy as np
-from . import metrics, score, select as sel, score_v2, select_v2, standardize, events as ev
+from . import metrics, score, select as sel, score_v2, select_v2, standardize, short_rule as sr, events as ev
 from .data import wilder_atr
 from .ma import moving_average
 from .market import market_of, cost_of
 MIN_BARS, FULL_BARS = 250 + 126, 756 + 110       # 與 app.py 相同：太少不算；不足 FULL_BARS 標記 limited（中長期視窗不足）
 RANGE_KEYS = {'短期': 'short', '中期': 'medium', '長期': 'long'}
 VERSION = 3
+VERSION_SHORT_RULE = 4                             # short_rule=True（批次用）：只多 shortRule 欄位；短期 held＝重播 12 個月後沿用較早的線（core/short_rule.py），不看 prev
 HYST_POINTS = 5.0                                  # hysteresis：新 final 的結構分比舊 final 高出不到 5.0 分，就沿用舊 final（未調參，沿用 rescue 10 分的一半）
 SIG_KEYS = ('scoring', 'referencePool', 'adjusted', 'costPct', 'kind', 'windowMode')   # 設定簽章：上一次檔案與這次完全相同才允許沿用舊 final
 
@@ -66,7 +68,7 @@ def _hold(f, p0, lo, hi, cands, s0, best, stats0):
     c0 = next((c for c in cands if c['均線'] == p0), None) or stats0(p0)
     return c0['反手報酬'] >= max(c['反手報酬'] for c in cands) - sel.SAR_PP, c0
 
-def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, ref_v2=None, ref_bests_v2=None, prev=None, ref_pool='US', ref_pool_v2=None, window_mode=sel.WINDOW_MODE):
+def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, ref_v2=None, ref_bests_v2=None, prev=None, ref_pool='US', ref_pool_v2=None, window_mode=sel.WINDOW_MODE, short_rule=False):
     """df：data.normalize 後的日K；ref：基準分佈（reference.parquet）。回傳 dict 或 None（資料不足）
     ref_bests＝standardize.ref_stock_bests(ref)；ref_v2＝reference_v2.parquet；ref_bests_v2＝standardize.ref_stock_bests_v2(ref_v2)（都可省略）
     ref_pool／ref_pool_v2：呼叫端實際傳入的基準池（'TW'／'US'，只是記錄；沒給＝美股池，同過去；ref_pool_v2 沒給＝同 ref_pool）。
@@ -75,7 +77,9 @@ def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, 
     N = len(df)
     if N < MIN_BARS: return None
     mkt = market_of(ticker); cost = cost_of(ticker)
-    M = metrics.compute_metrics(df, kind=kind); S = score.score_table(M, ref); R = sel.select(df, S, kind=kind, cost=cost, window_mode=window_mode); suit_s, suit_l = sel.suitability(S)
+    M = metrics.compute_metrics(df, kind=kind); ws = sr.weights() if short_rule else None; S = score.score_table(M, ref, ws); R = sel.select(df, S, kind=kind, cost=cost, window_mode=window_mode)
+    if short_rule: R = sr.apply(df, S, R, ref, ws, kind=kind, cost=cost, window_mode=window_mode)
+    suit_s, suit_l = sel.suitability(S)
     head = dict(market=mkt, costPct=_num(cost * 100), referencePool=ref_pool, adjusted=bool(df.attrs.get('adjusted', False)), scoring=scoring_id(window_mode), windowMode=window_mode)
     same = isinstance(prev, dict) and all(prev.get(k) == v for k, v in {**head, 'kind': kind}.items() if k in SIG_KEYS)   # 設定簽章相同才可能沿用舊 final
     P, Ss = sel.smoothed_scores(S); sc = dict(zip(P.tolist(), Ss.tolist())); O, H, L, C = (df[k].to_numpy(float) for k in ('open', 'high', 'low', 'close')); atr = wilder_atr(df)
@@ -90,9 +94,12 @@ def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, 
             a = sel.sar_stats(O, H, L, C, atr, moving_average(df.close, p, kind), max(N - W, 0), cost=cost, window_mode=window_mode)
             return {'均線': p, '結構分': sc[p], '反手報酬': a['報酬'], '反手回撤': a['回撤'], '反手勝率': a['勝率'], '反手筆數': a['筆數']}
         best_u = float(Ss[(P >= lo) & (P <= hi)].max())      # 未四捨五入的區間最高分（select 的 best 是四捨五入後）
-        held, c0 = _hold(f, p0, lo, hi, cands, sc.get(p0, -np.inf), best_u, stats0) if same else (False, None)
-        if held and all(c['均線'] != p0 for c in cands): cands.append(c0)   # final 一定要在 candidates 裡
-        g = dict(key=RANGE_KEYS[nm], label=nm, min=lo, max=hi, windowYears=W // 252, final=p0 if held else f, best=_num(r['best'], 1),
+        if short_rule and nm == '短期':   # 短期改用重播沿用：keep＝沿用後的線
+            keep, f, held, c0 = f, int(r['computed']), r['held'], None   # sr.apply 已把沿用的線補進候選
+        else:
+            keep = p0; held, c0 = _hold(f, p0, lo, hi, cands, sc.get(p0, -np.inf), best_u, stats0) if same else (False, None)
+        if held and all(c['均線'] != keep for c in cands): cands.append(c0)   # final 一定要在 candidates 裡
+        g = dict(key=RANGE_KEYS[nm], label=nm, min=lo, max=hi, windowYears=W // 252, final=keep if held else f, best=_num(r['best'], 1),
                  candidates=[dict(period=int(c['均線']), score=_num(c['結構分'], 1), **({'score2y': _num(sc2y[c['均線']], 1)} if with2y else {}), **_sar(c))
                              for c in cands],
                  unsuitable=bool(max(c['反手報酬'] for c in cands) <= 0), held=bool(held), previousFinal=p0, computedFinal=f)
@@ -100,6 +107,7 @@ def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, 
         ranges.append(g)
     out = dict(version=VERSION, ticker=ticker, kind=kind, **head, asof=str(df.date.iloc[-1].date()), bars=N, limited=N < FULL_BARS, referenceAsof=reference_asof,
                suitability=dict(short=_num(suit_s, 1), long=_num(suit_l, 1)), ranges=ranges)
+    if short_rule: out['version'] = VERSION_SHORT_RULE; out['shortRule'] = sr.RULE_ID
     if ref_v2 is not None and kind == 'SMA':   # v2 區塊是實驗功能，不套用 hysteresis（long.final 是這次算出的，不是沿用的）
         out['v2'] = _v2(df, M, ref_v2, R['長期']['final'], ref_bests_v2, cost, window_mode); out['v2']['referencePool'] = ref_pool_v2 or ref_pool
     return out
