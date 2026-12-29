@@ -54,9 +54,11 @@ def calc_score2y(tk, last, n, data_key, ws_key, ref_key, _M, _ref, _ws):   # 現
 def calc_odds(tk, last, n, data_key, p, kind, _df): return odds.line_odds(_df, p, kind)
 def odds_table(rows, cols):   # rows＝odds.MAIN／MORE；cols＝[(欄名, {鍵: [次數, 總數]})]
     return pd.DataFrame([{'突破後': name, **{c: odds.pair(d, a, b) for c, d in cols}} for name, a, b, _def in rows])
+def show_odds(rows, cols):   # 手機寬度：名稱欄固定且窄，最後選擇與全體在最前面
+    st.dataframe(odds_table(rows, cols), hide_index=True, width='stretch', column_config={'突破後': st.column_config.TextColumn(width=150, pinned=True), **{c: st.column_config.TextColumn(width=105) for c, _d in cols}})
 def odds_help(rows): return "\n".join(f"- **{name}**：{text}" for name, _a, _b, text in rows)
 def pick_instrument():   # 選單 → 代號欄
-    if st.session_state.get("quick-pick"): st.session_state["quote-ticker"] = st.session_state["quick-pick"]
+    if st.session_state.get("quick-pick"): st.session_state["quote-ticker"] = st.session_state["quick-pick"]; st.session_state["quick-pick"] = None   # 清空，才能再選同一個
 @st.cache_data(show_spinner="畫圖中…")
 def render(tk, last, n, data_key, p, title, kind, _df): return charts.chart_png(_df, p, title, kind=kind)
 
@@ -144,7 +146,8 @@ ODDS_ALL = ((odds.overall() or {}).get('groups') or {}).get(market.odds_group(tk
 ODDS_NAME = {'US': '美股', 'TW': '台股', 'IDX': '指數／商品'}[market.odds_group(tk)]
 ODDS_NOTE = ("近 2 年（504 根）的突破，向上突破和向下跌破都算；括號＝次數／已有結果的次數，或已有結果的次數。" + (f"「全體」＝{ODDS_ALL['n']} 檔{ODDS_NAME}各自的建議均線（SMA）合計。" if ODDS_ALL else "")
              + "少於 10 次的機率參考價值很低；除了「先到 3%／5%」，其他項目各檔之間的差別多半是運氣。這些只描述過去，不影響分數與選線。")
-def odds_cols(nm, items, k): return ([("全體", ODDS_ALL[RNG_KEY[nm]])] if ODDS_ALL else []) + [(label, calc_odds(tk, last, N, data_key, q, k, df)) for label, q in items]
+def odds_cols(nm, items, k):   # 第一條（最後選擇）、全體、其餘候選
+    own = [(label, calc_odds(tk, last, N, data_key, q, k, df)) for label, q in items]; return own[:1] + ([("全體", ODDS_ALL[RNG_KEY[nm]])] if ODDS_ALL else []) + own[1:]
 for k in KINDS:
     sfx = f"（{k}）" if len(KINDS) > 1 else ""; suit_s, suit_l = SUIT[k]
     c1, c2, c3, c4 = st.columns(4)
@@ -191,9 +194,10 @@ with tab1:
             st.dataframe(pd.DataFrame(rows).style.format({k_: '{:.0f}' for k_ in ('突破', '二日', '回測', '雜訊')}), hide_index=True, width='stretch')
             if SC2Y and k == 'SMA' and nm != '長期': st.caption("近2年分數(參考)＝同一個短期公式在近 2 年視窗的分數（實驗選線 v2 的 分數_2y），短期與中期候選用同一把尺，可以直接比；只是參考，不影響選線。")
             st.markdown(f"**突破後機率（{nm}）**")
-            st.dataframe(odds_table(odds.MAIN, odds_cols(nm, [(f"{k}{c['均線']}{'★' if c['均線'] == r['final'] else ''}", c['均線']) for c in r['cands']], k)), hide_index=True, width='stretch')
+            show_odds(odds.MAIN, odds_cols(nm, [(f"{k}{q}{'★' if q == r['final'] else ''}", q) for q in sorted((c['均線'] for c in r['cands']), key=lambda q: q != r['final'])], k))
+            st.caption("3/5%＝先到 3%／5% 的比例；括號＝次數。向上、向下突破都算，近 2 年。定義在下面展開。")
             with st.expander(f"突破後其他機率（{nm}最後選擇 {k}{r['final']}）與定義"):
-                st.dataframe(odds_table(odds.MORE, odds_cols(nm, [(f"{k}{r['final']}★", r['final'])], k)), hide_index=True, width='stretch')
+                show_odds(odds.MORE, odds_cols(nm, [(f"{k}{r['final']}★", r['final'])], k))
                 st.caption(ODDS_NOTE); st.markdown("**突破日**：收盤從均線一側站到另一側的那天。**收回**：之後某天收盤回到當天均線的原來那側。以下以向上突破為例，跌破全部反過來。\n\n" + odds_help(odds.MAIN + odds.MORE))
             with st.expander(f"原始機率／比率／頻率（{nm}候選；實際統計，不是 percentile）"):
                 raw_rows = [{'均線': c['均線'], **rawstats.raw_row(Mik.loc[c['均線']], rawstats.cross_counts(*cc_arrays(c['均線'], k)))} for c in r['cands']]
@@ -259,7 +263,7 @@ with tab2:
                 f"糾結次數/年(1y/2y/3y) {rr['糾結次數/年(1y/2y/3y)']}｜穿插日/年(1y/2y/3y) {rr['穿插日/年(1y/2y/3y)']}｜快敗率(1y/2y/3y) {rr['快敗率(1y/2y/3y)']}", help=DAY2_NOTE)
     st.image(render(tk, last, N, data_key, p, title, k, df), width='stretch')
     st.markdown(f"**{k}{p} 突破後機率**"); _rng = next(nm for nm, lo, hi, _w in sel.RANGES if lo <= p <= hi)
-    st.dataframe(odds_table(odds.MAIN + odds.MORE, odds_cols(_rng, [(f"{k}{p}", p)], k)), hide_index=True, width='stretch'); st.caption(ODDS_NOTE + " 各項定義在「候選與選擇」分頁。")
+    show_odds(odds.MAIN + odds.MORE, odds_cols(_rng, [(f"{k}{p}", p)], k)); st.caption(ODDS_NOTE + " 各項定義在「候選與選擇」分頁。")
     if not charts.setup_font(): st.info("找不到中文字型，圖上的中文可能顯示成方框（請確認 packages.txt 的 fonts-noto-cjk）。")
     st.markdown("**圖例**"); st.text(charts.LEG)
 

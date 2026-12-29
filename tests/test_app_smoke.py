@@ -130,7 +130,7 @@ dfo = synth_of('AAPL'); pooled = odds.overall()['groups']['US']
 cands = [d.value for d in ao.dataframe if '分數(平滑)' in d.value.columns]; OT = odds_frames(ao)
 check(not ao.exception and len(OT) == 7, f'機率表：三個區間各「主要」「其他」兩張＋判定圖一張（{len(OT)}）')
 def odds_ok(t, rows, items, rng):   # items＝[(欄名, 週期)]
-    want = {'全體': pooled[rng], **{c: odds.line_odds(dfo, p, 'SMA') for c, p in items}}
+    own = sorted(((c, odds.line_odds(dfo, p, 'SMA')) for c, p in items), key=lambda x: not x[0].endswith('★')); want = dict([own[0], ('全體', pooled[rng]), *own[1:]])   # 最後選擇、全體、其餘候選
     return list(t.columns) == ['突破後', *want] and t['突破後'].tolist() == [r[0] for r in rows] and all(t[c].tolist() == [odds.pair(d, a, b) for _n, a, b, _x in rows] for c, d in want.items())
 finals = {}
 for i, (nm, rng) in enumerate((('短期', 'short'), ('中期', 'medium'), ('長期', 'long'))):
@@ -156,6 +156,7 @@ pick = ao.sidebar.selectbox(key='quick-pick'); check(pick.value is None and len(
 pick.set_value('^N225').run()
 check(not ao.exception and not ao.error and ao.sidebar.text_input[0].value == '^N225' and ao.query_params.get('ticker') in ('^N225', ['^N225']), '從選單選日經225 → 代號欄與網址跟著換')
 check(any(m.value.startswith('**^N225**') for m in ao.markdown) and ao.info[0].value.startswith('指數：') and source_line(ao).endswith('K 線來源：Atlas'), '頁面換成日經225')
+check(ao.sidebar.selectbox(key='quick-pick').value is None, '選完就清空選單，之後可以再選同一個')
 ao.sidebar.text_input[0].set_value('黃金').run()
 check(not ao.exception and not ao.error and any(m.value.startswith('**GC=F**') for m in ao.markdown) and ao.query_params.get('ticker') in ('GC=F', ['GC=F']), '直接輸入「黃金」→ GC=F')
 ab_ = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); ab_.query_params['ticker'] = 'BTC-USD'; ab_.run()

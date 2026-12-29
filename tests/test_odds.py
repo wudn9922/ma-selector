@@ -160,10 +160,10 @@ def test_real_ma_and_invariants():
     sub(R, '用 p 指定的均線（SMA3 手算）', ok=Y, stay=N_, back=N_)
 
 def test_format():
-    check(odds.cell(None) == '—' and odds.cell([0, 0]) == '—' and odds.cell([13, 29]) == '45%（13/29）' and odds.cell([0, 4]) == '0%（0/4）', 'cell()')
+    check(odds.cell(None) == '—' and odds.cell([0, 0]) == '—' and odds.cell([13, 29]) == '45% (13/29)' and odds.cell([0, 4]) == '0% (0/4)', 'cell()')
     d = {'e3': [1, 2], 'e5': [1, 4], 'c3': [1, 2], 'c5': [0, 0], 'okE3': [0, 0], 'okE5': [0, 0], 'ok': [2, 3]}
-    check(odds.pair(d, 'ok') == '67%（2/3）' and odds.pair(d, 'e3', 'e5') == '50%／25%（2 次）', 'pair()：單一與併列（次數用 3% 的）')
-    check(odds.pair(d, 'okE3', 'okE5') == '—' and odds.pair(None, 'ok') == '—' and odds.pair(d, 'c3', 'c5') == '50%（1/2）', 'pair()：沒資料 —；5% 沒結果時只顯示 3%')
+    check(odds.pair(d, 'ok') == '67% (2/3)' and odds.pair(d, 'e3', 'e5') == '50/25% (2)', 'pair()：單一與併列（次數用 3% 的）')
+    check(odds.pair(d, 'okE3', 'okE5') == '—' and odds.pair(None, 'ok') == '—' and odds.pair(d, 'c3', 'c5') == '50% (1/2)', 'pair()：沒資料 —；5% 沒結果時只顯示 3%')
     check({k for _n, a, b, _d in odds.MAIN + odds.MORE for k in (a, b) if k} == set(odds.KEYS), 'MAIN／MORE 用到每一個鍵')
 
 def test_pooled_file():
