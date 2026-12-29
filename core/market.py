@@ -1,6 +1,7 @@
 """市場設定：代號→市場、來回交易成本、基準檔路徑（只放設定，不含計算）
 COSTS＝每筆「來回」成本（比例）。台股 0.585%＝牌告手續費 0.1425%×2（買賣各一次）＋賣出證交稅 0.3%，不含券商折扣（保守）；美股沿用 0.1%（舊行為）。
 成本只影響回測的交易報酬（events／backtest／select 的反手報酬）；metrics／分數／基準檔與成本無關。"""
+import re
 from datetime import date
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +17,31 @@ TW_EQUITY_ETFS = frozenset({
     '0057.TW', '006203.TW', '006208.TW', '00915.TW',
 })
 TW_EQUITY_ETF_COST = 0.00385  # Two 0.1425% fees and 0.1% sell-side tax
-TW_INDICES = frozenset({'^TWII'})
+TW_INDICES = frozenset({'^TWII', '^TWOII'})
+
+# 網頁「常用指數／商品」選單：代號 → (名稱, 類別, 可直接輸入的別名)。櫃買指數只有 Atlas 有；鉑金、鈀金、匯率的日K大多沒有高低價，不列入。
+INSTRUMENTS = {
+    '^TWII': ('台灣加權', '指數', ('加權指數', '台灣加權指數', '加權')), '^TWOII': ('台灣櫃買', '指數', ('櫃買指數', '櫃買', '上櫃指數')), '^DJI': ('道瓊', '指數', ('道瓊工業', '道瓊指數')), '^GSPC': ('標普500', '指數', ('S&P500', '標普')),
+    '^IXIC': ('那斯達克', '指數', ('納斯達克',)), '^NDX': ('那斯達克100', '指數', ('納斯達克100',)), '^SOX': ('費城半導體', '指數', ('費半',)), '^RUT': ('羅素2000', '指數', ('羅素',)),
+    '^N225': ('日經225', '指數', ('日經',)), '^KS11': ('韓國綜合', '指數', ('韓股', 'KOSPI')), '^HSI': ('香港恆生', '指數', ('恆生', '恆生指數')), '000001.SS': ('上證綜合', '指數', ('上證', '上證指數')),
+    '^GDAXI': ('德國DAX', '指數', ('德國',)), '^FTSE': ('英國富時100', '指數', ('英國',)), '^FCHI': ('法國CAC40', '指數', ('法國',)),
+    'GC=F': ('黃金', '商品', ('金價',)), 'SI=F': ('白銀', '商品', ('銀價',)), 'HG=F': ('銅', '商品', ('銅價',)), 'CL=F': ('西德州原油', '商品', ('石油', '原油', '油價', 'WTI')), 'BZ=F': ('布蘭特原油', '商品', ('布蘭特',)), 'NG=F': ('天然氣', '商品', ()),
+    'BTC-USD': ('比特幣', '加密貨幣', ()), 'ETH-USD': ('以太幣', '加密貨幣', ()),
+}
+
+# Atlas（my-stock-screener）的公開日K：指數在 kline-archive 分支（每年一個 CSV），商品與比特幣在 generated 分支（一個 JSON）。沒列的只用 Yahoo。
+ATLAS_RAW = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/'
+ATLAS_INDEX = {'^TWII': 'tw', '^TWOII': 'tw', '^DJI': 'us', '^GSPC': 'us', '^IXIC': 'us', '^SOX': 'us', '^RUT': 'us',
+               '^N225': 'global', '^KS11': 'global', '^HSI': 'global', '000001.SS': 'global', '^GDAXI': 'global', '^FTSE': 'global', '^FCHI': 'global'}
+ATLAS_ASSET = {'GC=F': 'gold', 'SI=F': 'silver', 'HG=F': 'copper', 'CL=F': 'wti', 'BZ=F': 'brent', 'NG=F': 'gas', 'BTC-USD': 'btcusdt'}
+
+def kind_of(ticker):
+    """'股票'（含 ETF 與不認得的代號）、'指數'、'商品' 或 '加密貨幣'"""
+    t = str(ticker).strip().upper()
+    if t in INSTRUMENTS: return INSTRUMENTS[t][1]
+    return '指數' if t.startswith('^') else '商品' if t.endswith('=F') else '加密貨幣' if re.fullmatch(r'[A-Z0-9]+-USD', t) else '股票'
+
+def odds_group(ticker): return market_of(ticker) if kind_of(ticker) == '股票' else 'IDX'   # data/breakout_odds.json 的組別
 
 def market_of(ticker):
     """代號 → 'TW'（後綴 .TW／.TWO 或已知台灣指數）或 'US'（其餘）。"""
@@ -35,7 +60,8 @@ def cost_note(ticker):
         return '台灣股票 ETF：牌告手續費 0.1425%×2＋賣出證交稅 0.1%，不含券商折扣'
     if market_of(t) == 'TW':
         return '台股：牌告手續費 0.1425%×2＋賣出證交稅 0.3%，不含券商折扣'
-    return '美股'
+    k = kind_of(t)
+    return '美股' if k == '股票' else f'{k}：以 0.1% 模擬，不是實際交易成本'
 
 # Explicit footer keys avoid relying on pandas-version-specific attrs round trips.
 _ASOF_MIN = b'ma-selector.asof-min'

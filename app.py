@@ -4,7 +4,7 @@ from urllib.parse import quote
 from pathlib import Path
 import numpy as np, pandas as pd, streamlit as st
 from core import data, metrics, score, select as sel, backtest as bt, charts, rawstats, market
-from core import score_v2, select_v2, standardize, short_rule
+from core import score_v2, select_v2, standardize, short_rule, odds
 from core.ma import moving_average
 from app_cache import data_fingerprint, reference_key, ref_bests
 
@@ -12,7 +12,7 @@ st.set_page_config(page_title="均線選參數", layout="wide")
 ROOT = Path(__file__).parent
 ATLAS_CHART = "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol="   # Atlas 圖表（my-stock-screener 的 GitHub Pages）
 def query_ticker():   # 網址 ?ticker=2330.TW（Atlas「在 ma-selector 查看詳情」連過來）；不合法就用 AAPL
-    return data.normalize_ticker(st.query_params.get("ticker", "")) or "AAPL"
+    return data.resolve_ticker(st.query_params.get("ticker", "")) or "AAPL"
 def ref_path(kind, mkt='US'):   # SMA：data/reference.parquet；EMA：data/reference_ema.parquet（環境變數 MA_SELECTOR_REF_EMA 可覆寫，測試用；沒有台股 EMA 池，所有市場共用）；V2（實驗選線 v2）：data/reference_v2.parquet（MA_SELECTOR_REF_V2 可覆寫，測試用）
     # 台股（mkt='TW'）的 SMA／V2：data/reference_tw(_v2).parquet 存在就用，否則退回上面的美股檔（core/market.py::pick_pool）
     _p, sma, v2, _p2 = market.pick_pool(mkt, ROOT)
@@ -21,7 +21,7 @@ def ref_path(kind, mkt='US'):   # SMA：data/reference.parquet；EMA：data/refe
     return sma
 
 @st.cache_data(ttl=6 * 3600, show_spinner="抓取資料中…")
-def fetch(tk, day): return data.fetch_yahoo(tk)          # day 只當 cache key：每天重抓
+def fetch(tk, day): return data.fetch(tk)          # day 只當 cache key：每天重抓
 @st.cache_data(show_spinner="計算 96 條均線的指標（約 5–10 秒）…")
 def calc_metrics(tk, last, n, data_key, kind, _df): return metrics.compute_metrics(_df, kind=kind)
 @st.cache_data
@@ -50,6 +50,13 @@ def rank_cap(label, x, B, col):   # 「贏過 71% 的基準股票」：x（這�
 @st.cache_data(show_spinner=False)
 def calc_score2y(tk, last, n, data_key, ws_key, ref_key, _M, _ref, _ws):   # 現行短期／中期候選表的「近2年分數(參考)」：v2 的 2 年分數（短期公式、SMA15–110 整條平滑），只顯示
     T = score_v2.score_table_v2(_M, _ref, _ws).sort_values('period'); return dict(zip(T['period'].tolist(), sel.smooth(T['分數_2y'].to_numpy()).tolist()))
+@st.cache_data(show_spinner=False)
+def calc_odds(tk, last, n, data_key, p, kind, _df): return odds.line_odds(_df, p, kind)
+def odds_table(rows, cols):   # rows＝odds.MAIN／MORE；cols＝[(欄名, {鍵: [次數, 總數]})]
+    return pd.DataFrame([{'突破後': name, **{c: odds.pair(d, a, b) for c, d in cols}} for name, a, b, _def in rows])
+def odds_help(rows): return "\n".join(f"- **{name}**：{text}" for name, _a, _b, text in rows)
+def pick_instrument():   # 選單 → 代號欄
+    if st.session_state.get("quick-pick"): st.session_state["quote-ticker"] = st.session_state["quick-pick"]
 @st.cache_data(show_spinner="畫圖中…")
 def render(tk, last, n, data_key, p, title, kind, _df): return charts.chart_png(_df, p, title, kind=kind)
 
@@ -60,9 +67,11 @@ if ref is None:
 
 # ── 側邊欄 ──
 with st.sidebar:
-    tk = data.normalize_ticker(st.text_input("股票代號", query_ticker(), key="quote-ticker"))
+    if "quote-ticker" not in st.session_state: st.session_state["quote-ticker"] = query_ticker()
+    tk = data.resolve_ticker(st.text_input("股票、指數或商品代號", key="quote-ticker", help="也可以直接輸入名稱，例如：黃金、石油、日經225、道瓊、加權指數"))
+    st.selectbox("常用指數／商品", [None, *market.INSTRUMENTS], key="quick-pick", on_change=pick_instrument, format_func=lambda s: "選一個…" if s is None else f"{market.INSTRUMENTS[s][0]}（{s}）")
     if tk is None:
-        st.error("請輸入有效的股票代號，例如 2330.TW、AAPL 或 ^TWII。")
+        st.error("請輸入有效的代號，例如 2330.TW、AAPL、^TWII、GC=F，或直接輸入「黃金」。")
         st.stop()
     MKT = market.market_of(tk); COST = market.cost_of(tk); POOL = market.pick_pool(MKT, ROOT)[0]   # 市場 → 回測來回成本、SMA 基準池（台股池不存在就是 'US'）
     if POOL == 'TW': ref, meta = load_ref('SMA', 'TW')
@@ -126,7 +135,16 @@ if 'SMA' in KINDS:
 if tk and st.query_params.get("ticker") != tk: st.query_params["ticker"] = tk   # 網址跟著代號，方便分享
 st.markdown(f"**{tk}**　資料到 {last}（{N} 根）　[在 Atlas 看圖表 ↗]({ATLAS_CHART}{quote(tk, safe='')})")
 st.caption(f"回測成本：每筆來回 {COST*100:.3g}%（{market.cost_note(tk)}）｜基準池：{'台股' if POOL == 'TW' else '美股'}"
-           f"{'（找不到台股基準 data/reference_tw.parquet，退回美股基準）' if MKT == 'TW' and POOL == 'US' else ''}｜價格：{'已還原股利' if df.attrs.get('adjusted') else '未還原股利（或無法確認）'}")
+           f"{'（找不到台股基準 data/reference_tw.parquet，退回美股基準）' if MKT == 'TW' and POOL == 'US' else ''}｜價格：{'已還原股利' if df.attrs.get('adjusted') else '未還原股利（或無法確認）' if market.kind_of(tk) == '股票' else '沒有股利問題'}"
+           f"｜K 線來源：{df.attrs.get('source', '上傳的 CSV')}")
+ASSET = market.kind_of(tk)
+if ASSET != '股票':
+    st.info(f"{ASSET}：選線規則與分數都是用股票訂的（跟{'台股' if POOL == 'TW' else '美股'}比），用在{ASSET}還沒有驗證，建議搭配自己的判斷。" + (f"這份日K有 {FLAT:.0%} 的日子沒有高低價差（成交太少），影線相關的數字不可靠。" if (FLAT := float((df.high == df.low).mean())) > .05 else "") + ("加密貨幣每天都有 K 棒，「近 1 年」是 252 根，約 8 個月。" if ASSET == '加密貨幣' else ""))
+ODDS_ALL = ((odds.overall() or {}).get('groups') or {}).get(market.odds_group(tk)); RNG_KEY = {'短期': 'short', '中期': 'medium', '長期': 'long'}
+ODDS_NAME = {'US': '美股', 'TW': '台股', 'IDX': '指數／商品'}[market.odds_group(tk)]
+ODDS_NOTE = ("近 2 年（504 根）的突破，向上突破和向下跌破都算；括號＝次數／已有結果的次數，或已有結果的次數。" + (f"「全體」＝{ODDS_ALL['n']} 檔{ODDS_NAME}各自的建議均線（SMA）合計。" if ODDS_ALL else "")
+             + "少於 10 次的機率參考價值很低；除了「先到 3%／5%」，其他項目各檔之間的差別多半是運氣。這些只描述過去，不影響分數與選線。")
+def odds_cols(nm, items, k): return ([("全體", ODDS_ALL[RNG_KEY[nm]])] if ODDS_ALL else []) + [(label, calc_odds(tk, last, N, data_key, q, k, df)) for label, q in items]
 for k in KINDS:
     sfx = f"（{k}）" if len(KINDS) > 1 else ""; suit_s, suit_l = SUIT[k]
     c1, c2, c3, c4 = st.columns(4)
@@ -172,6 +190,11 @@ with tab1:
                              '只做多簡單(參考)': pct(c['簡單報酬']), '只做多複雜(參考)': pct(c['複雜報酬'])})
             st.dataframe(pd.DataFrame(rows).style.format({k_: '{:.0f}' for k_ in ('突破', '二日', '回測', '雜訊')}), hide_index=True, width='stretch')
             if SC2Y and k == 'SMA' and nm != '長期': st.caption("近2年分數(參考)＝同一個短期公式在近 2 年視窗的分數（實驗選線 v2 的 分數_2y），短期與中期候選用同一把尺，可以直接比；只是參考，不影響選線。")
+            st.markdown(f"**突破後機率（{nm}）**")
+            st.dataframe(odds_table(odds.MAIN, odds_cols(nm, [(f"{k}{c['均線']}{'★' if c['均線'] == r['final'] else ''}", c['均線']) for c in r['cands']], k)), hide_index=True, width='stretch')
+            with st.expander(f"突破後其他機率（{nm}最後選擇 {k}{r['final']}）與定義"):
+                st.dataframe(odds_table(odds.MORE, odds_cols(nm, [(f"{k}{r['final']}★", r['final'])], k)), hide_index=True, width='stretch')
+                st.caption(ODDS_NOTE); st.markdown("**突破日**：收盤從均線一側站到另一側的那天。**收回**：之後某天收盤回到當天均線的原來那側。以下以向上突破為例，跌破全部反過來。\n\n" + odds_help(odds.MAIN + odds.MORE))
             with st.expander(f"原始機率／比率／頻率（{nm}候選；實際統計，不是 percentile）"):
                 raw_rows = [{'均線': c['均線'], **rawstats.raw_row(Mik.loc[c['均線']], rawstats.cross_counts(*cc_arrays(c['均線'], k)))} for c in r['cands']]
                 st.dataframe(pd.DataFrame(raw_rows), hide_index=True, width='stretch')
@@ -235,6 +258,8 @@ with tab2:
     st.markdown(f"**{k}{p} 原始統計（實際機率／比率／頻率；不是 percentile）**　突破成功率 {rr['突破成功率']}｜二日成功率 {rr['二日成功率']}｜回測成功率 {rr['回測成功率']}｜假突破比例 {rr['假突破比例']}｜"
                 f"糾結次數/年(1y/2y/3y) {rr['糾結次數/年(1y/2y/3y)']}｜穿插日/年(1y/2y/3y) {rr['穿插日/年(1y/2y/3y)']}｜快敗率(1y/2y/3y) {rr['快敗率(1y/2y/3y)']}", help=DAY2_NOTE)
     st.image(render(tk, last, N, data_key, p, title, k, df), width='stretch')
+    st.markdown(f"**{k}{p} 突破後機率**"); _rng = next(nm for nm, lo, hi, _w in sel.RANGES if lo <= p <= hi)
+    st.dataframe(odds_table(odds.MAIN + odds.MORE, odds_cols(_rng, [(f"{k}{p}", p)], k)), hide_index=True, width='stretch'); st.caption(ODDS_NOTE + " 各項定義在「候選與選擇」分頁。")
     if not charts.setup_font(): st.info("找不到中文字型，圖上的中文可能顯示成方框（請確認 packages.txt 的 fonts-noto-cjk）。")
     st.markdown("**圖例**"); st.text(charts.LEG)
 
