@@ -5,8 +5,14 @@ import sys, hashlib
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, market, select as sel, short_rule
+import urllib.request
+from core import data, market, select as sel, short_rule, odds
 data.fetch_yahoo = lambda tk: data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))   # 沙盒連不到 Yahoo
+def _atlas(tk, years=5):   # 指數／商品的 Atlas 封存也用合成股價
+    df = data.fetch_yahoo(tk); df.attrs.update(adjusted=False, source='Atlas'); return df
+data.fetch_atlas = _atlas
+def _no_network(*a, **k): raise AssertionError('測試不可連網')
+urllib.request.urlopen = _no_network
 from streamlit.testing.v1 import AppTest
 
 def check(cond, msg):
@@ -22,12 +28,13 @@ check(sv == {'s突破': 25, 's二日': 0, 's回測': 15, 's雜訊': 25, 's穿插
 check({x.key: x.value for x in at.sidebar.slider if x.key and x.key.startswith('l')} == {'l快敗': 50, 'l穿插': 50}, '長期權重滑桿預設不變')
 labels = [m.label for m in at.metric]; check('短期最後選擇' in labels and '長期最後選擇' in labels, f'最後選擇指標存在：{[ (m.label, m.value) for m in at.metric[2:4]]}')
 final15 = [m.value for m in at.metric if m.label == '短期最後選擇'][0]
-tables = [d for d in at.dataframe]; check(len(tables) >= 3, f'候選表（短／中／長）{len(tables)} 張')
+def cand_frames(a): return [d for d in a.dataframe if '分數(平滑)' in d.value.columns]
+tables = cand_frames(at); check(len(tables) == 3, f'候選表（短／中／長）{len(tables)} 張')
 cols = list(tables[0].value.columns); check('反手報酬(選參數)' in cols and '只做多簡單(參考)' in cols, f'候選表欄位含反手報酬與只做多參考：{cols}')
-n15 = sum(len(t.value) for t in tables[:3])
+n15 = sum(len(t.value) for t in tables)
 gap.set_value(3).run(); check(not at.exception, 'gap=3 重新計算沒有例外')
-n3 = sum(len(t.value) for t in at.dataframe[:3]); check(n3 <= n15, f'gap 3 的候選數 {n3} ≤ gap 15 的 {n15}')
-gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]; gap.set_value(30).run(); n30 = sum(len(t.value) for t in at.dataframe[:3]); check(n30 >= n15, f'gap 30 的候選數 {n30} ≥ gap 15 的 {n15}')
+n3 = sum(len(t.value) for t in cand_frames(at)); check(n3 <= n15, f'gap 3 的候選數 {n3} ≤ gap 15 的 {n15}')
+gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]; gap.set_value(30).run(); n30 = sum(len(t.value) for t in cand_frames(at)); check(n30 >= n15, f'gap 30 的候選數 {n30} ≥ gap 15 的 {n15}')
 gap = [s for s in at.sidebar.slider if '候選門檻' in s.label][0]; gap.set_value(15).run()
 check([m.value for m in at.metric if m.label == '短期最後選擇'][0] == final15, '滑桿調回 15 後最後選擇回到原值')
 # 換代號
@@ -110,11 +117,50 @@ check(not aq.exception and not aq.error and aq.sidebar.text_input[0].value == '2
 check(any('atlas/?page=chart&tf=1D&symbol=2330.TW' in m.value for m in aq.markdown), '有連回 Atlas 圖表的連結')
 aq.sidebar.text_input[0].set_value('MSFT').run(); check(aq.query_params.get('ticker') in ('MSFT', ['MSFT']), f'換代號後網址跟著更新：{aq.query_params.get("ticker")}')
 aq.sidebar.text_input[0].set_value('不是代號').run()
-check(any('請輸入有效的股票代號' in e.value for e in aq.error), '不合法的手動輸入在 fetch 前停止')
+check(any(e.value == '請輸入有效的代號，例如 2330.TW、AAPL、^TWII、GC=F，或直接輸入「黃金」。' for e in aq.error), '不合法的手動輸入在 fetch 前停止')
 check(aq.query_params.get('ticker') in ('MSFT', ['MSFT']), '不合法的手動輸入不改寫網址')
 
 ab = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); ab.query_params['ticker'] = '<script>'; ab.run()
 check(not ab.exception and ab.sidebar.text_input[0].value == 'AAPL', '不合法的 ?ticker= → 預設 AAPL')
+# ── 突破後機率表：每條候選一欄＋全體，數字＝odds.line_odds ──
+def synth_of(tk): return data.normalize(synth(int(hashlib.md5(tk.encode()).hexdigest(), 16) % 10000))
+def odds_frames(a): return [d.value for d in a.dataframe if '突破後' in d.value.columns]
+ao = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180).run()
+dfo = synth_of('AAPL'); pooled = odds.overall()['groups']['US']
+cands = [d.value for d in ao.dataframe if '分數(平滑)' in d.value.columns]; OT = odds_frames(ao)
+check(not ao.exception and len(OT) == 7, f'機率表：三個區間各「主要」「其他」兩張＋判定圖一張（{len(OT)}）')
+def odds_ok(t, rows, items, rng):   # items＝[(欄名, 週期)]
+    own = sorted(((c, odds.line_odds(dfo, p, 'SMA')) for c, p in items), key=lambda x: not x[0].endswith('★')); want = dict([own[0], ('全體', pooled[rng]), *own[1:]])   # 最後選擇、全體、其餘候選
+    return list(t.columns) == ['突破後', *want] and t['突破後'].tolist() == [r[0] for r in rows] and all(t[c].tolist() == [odds.pair(d, a, b) for _n, a, b, _x in rows] for c, d in want.items())
+finals = {}
+for i, (nm, rng) in enumerate((('短期', 'short'), ('中期', 'medium'), ('長期', 'long'))):
+    items = [(f"SMA{int(p)}{s}", int(p)) for p, s in zip(cands[i]['均線'], cands[i][''])]
+    final = [(c, p) for c, p in items if c.endswith('★')]; finals[rng] = final[0][1]
+    check(len(final) == 1 and odds_ok(OT[2 * i], odds.MAIN, items, rng), f'{nm}：主要機率表＝全體＋每條候選（{[c for c, _p in items]}），與 odds.line_odds 相同')
+    check(odds_ok(OT[2 * i + 1], odds.MORE, final, rng), f'{nm}：其他機率表＝全體＋最後選擇 {final[0][0]}')
+check(odds_ok(OT[6], odds.MAIN + odds.MORE, [(f"SMA{finals['short']}", finals['short'])], 'short'), '判定圖分頁：所選均線的全部機率＋全體（短期）')
+check(any(f"「全體」＝{odds.overall()['groups']['US']['n']} 檔美股" in c.value for c in ao.caption), '說明全體的檔數與市場')
+[n for n in ao.number_input if n.label == '檢視均線（判定圖／回測）'][0].set_value(50).run(); OT = odds_frames(ao)
+check(not ao.exception and odds_ok(OT[6], odds.MAIN + odds.MORE, [('SMA50', 50)], 'long'), '檢視均線改 50 → 機率表跟著改、全體用長期')
+check(not any(m.value.startswith(('指數：', '商品：', '加密貨幣：')) for m in ao.info), '股票沒有非股票的說明')
+def source_line(a): return [c.value for c in a.caption if c.value.startswith('回測成本')][0]
+check(source_line(ao).endswith('｜K 線來源：Yahoo'), '股票：K 線來源 Yahoo')
+# ── 指數／商品：?ticker=、選單、中文名稱 ──
+ag = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); ag.query_params['ticker'] = 'GC=F'; ag.run()
+check(not ag.exception and not ag.error and not ag.warning and ag.sidebar.text_input[0].value == 'GC=F', '?ticker=GC=F 正常載入')
+check([i.value for i in ag.info] == ['商品：選線規則與分數都是用股票訂的（跟美股比），用在商品還沒有驗證，建議搭配自己的判斷。'], f'商品說明：{[i.value for i in ag.info]}')
+check(source_line(ag).endswith('｜價格：沒有股利問題｜K 線來源：Atlas') and '商品：以 0.1% 模擬，不是實際交易成本' in source_line(ag), f'來源與成本說明：{source_line(ag)}')
+check(all(t['全體'].tolist() == [odds.pair(odds.overall()['groups']['IDX'][r], a, b) for _n, a, b, _x in odds.MAIN] for t, r in zip(odds_frames(ag)[:6:2], ('short', 'medium', 'long')))
+      and any('檔指數／商品各自的建議均線' in c.value for c in ag.caption), '商品的全體用指數／商品組')
+pick = ao.sidebar.selectbox(key='quick-pick'); check(pick.value is None and len(pick.options) == len(market.INSTRUMENTS) + 1, '「常用指數／商品」選單，預設不選')
+pick.set_value('^N225').run()
+check(not ao.exception and not ao.error and ao.sidebar.text_input[0].value == '^N225' and ao.query_params.get('ticker') in ('^N225', ['^N225']), '從選單選日經225 → 代號欄與網址跟著換')
+check(any(m.value.startswith('**^N225**') for m in ao.markdown) and ao.info[0].value.startswith('指數：') and source_line(ao).endswith('K 線來源：Atlas'), '頁面換成日經225')
+check(ao.sidebar.selectbox(key='quick-pick').value is None, '選完就清空選單，之後可以再選同一個')
+ao.sidebar.text_input[0].set_value('黃金').run()
+check(not ao.exception and not ao.error and any(m.value.startswith('**GC=F**') for m in ao.markdown) and ao.query_params.get('ticker') in ('GC=F', ['GC=F']), '直接輸入「黃金」→ GC=F')
+ab_ = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=180); ab_.query_params['ticker'] = 'BTC-USD'; ab_.run()
+check(not ab_.exception and ab_.info[0].value.startswith('加密貨幣：') and ab_.info[0].value.endswith('「近 1 年」是 252 根，約 8 個月。'), '加密貨幣多一句每天都有 K 棒的說明')
 # ── 實驗選線 v2（預設關閉；勾選後並列顯示；v2 基準不存在時只顯示說明）──
 from core import score_v2, select_v2
 def v2_box(a): return [c for c in a.sidebar.checkbox if c.label == '顯示實驗選線 v2']

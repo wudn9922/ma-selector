@@ -9,14 +9,14 @@ VERSION 2 另附（只顯示，與網頁同源）：股票層級排名（core/st
 這三項需要對應的基準（ref_bests／ref_v2／ref_bests_v2）；沒給就不輸出該欄，production 欄位逐項不變。"""
 import math
 import numpy as np
-from . import metrics, score, select as sel, score_v2, select_v2, standardize, short_rule as sr, events as ev
+from . import metrics, score, select as sel, score_v2, select_v2, standardize, short_rule as sr, odds, events as ev
 from .data import wilder_atr
 from .ma import moving_average
-from .market import market_of, cost_of
+from .market import market_of, cost_of, odds_group
 MIN_BARS, FULL_BARS = 250 + 126, 756 + 110       # 與 app.py 相同：太少不算；不足 FULL_BARS 標記 limited（中長期視窗不足）
 RANGE_KEYS = {'短期': 'short', '中期': 'medium', '長期': 'long'}
 VERSION = 3
-VERSION_SHORT_RULE = 4                             # short_rule=True（批次用）：只多 shortRule 欄位；短期 held＝重播 12 個月後沿用較早的線（core/short_rule.py），不看 prev
+VERSION_SHORT_RULE = 5                             # short_rule=True（批次用）：多 shortRule（4）、每條候選的 odds 與每區間的 oddsAll（5；core/odds.py，只顯示）；短期 held＝重播 12 個月後沿用較早的線（core/short_rule.py），不看 prev
 HYST_POINTS = 5.0                                  # hysteresis：新 final 的結構分比舊 final 高出不到 5.0 分，就沿用舊 final（未調參，沿用 rescue 10 分的一半）
 SIG_KEYS = ('scoring', 'referencePool', 'adjusted', 'costPct', 'kind', 'windowMode')   # 設定簽章：上一次檔案與這次完全相同才允許沿用舊 final
 
@@ -103,6 +103,9 @@ def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, 
                  candidates=[dict(period=int(c['均線']), score=_num(c['結構分'], 1), **({'score2y': _num(sc2y[c['均線']], 1)} if with2y else {}), **_sar(c))
                              for c in cands],
                  unsuitable=bool(max(c['反手報酬'] for c in cands) <= 0), held=bool(held), previousFinal=p0, computedFinal=f)
+        if short_rule:   # 突破後機率：[次數, 已有結果的次數]；oddsAll＝全體對照（同鍵）
+            for c in g['candidates']: c['odds'] = odds.line_odds(df, c['period'], kind)
+            allg = ((odds.overall() or {}).get('groups') or {}).get(odds_group(ticker)); g['oddsAll'] = allg and allg[g['key']]
         if bests is not None: g['rank'] = dict(best=_num(bests[nm], 1), **_rank(ref_bests[nm].to_numpy(float), bests[nm]))
         ranges.append(g)
     out = dict(version=VERSION, ticker=ticker, kind=kind, **head, asof=str(df.date.iloc[-1].date()), bars=N, limited=N < FULL_BARS, referenceAsof=reference_asof,

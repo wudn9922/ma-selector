@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np, pandas as pd
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, metrics, score, select as sel, short_rule as sr, standardize
+from core import data, metrics, score, select as sel, short_rule as sr, standardize, odds
 from core.recommend import recommend
 
 def check(cond, msg): print(('PASS ' if cond else 'FAIL ') + msg); assert cond, msg
@@ -135,6 +135,10 @@ def test_keep_threshold_reaches_apply():
 
 def _strip_short(r): return {k: v for k, v in r.items() if k not in ('version', 'shortRule', 'ranges', 'suitability')}
 
+def _no_odds(r):
+    """拿掉 VERSION 5 新增的突破後機率（short_rule=True 才有）"""
+    return {**r, 'ranges': [{**{k: v for k, v in g.items() if k != 'oddsAll'}, 'candidates': [{k: v for k, v in c.items() if k != 'odds'} for c in g['candidates']]} for g in r['ranges']]}
+
 def test_recommend():
     for seed in (7, 42):
         df, M, S, R = load(seed); base = recommend(df, REF, 'TEST')
@@ -143,8 +147,13 @@ def test_recommend():
         R0 = sel.select(df, score.score_table(M, REF))
         check([g['final'] for g in base['ranges']] == [R0[nm]['final'] for nm, *_ in sel.RANGES], '預設的最後選擇＝原權重的 select()')
         r = recommend(df, REF, 'TEST', short_rule=True); A = sr.apply(df, S, R, REF, WS); a = A['短期']; g = r['ranges'][0]
-        check(r['version'] == 4 and r['shortRule'] == sr.RULE_ID and set(r) - set(base) == {'shortRule'}, f"VERSION 4、shortRule＝{r['shortRule']}，只多這個頂層欄位")
-        check(r['ranges'][1:] == base['ranges'][1:] and _strip_short(r) == _strip_short(base) and r['suitability']['long'] == base['suitability']['long'], f'seed {seed}：中期、長期與預設逐項相同')
+        check(r['version'] == 5 and r['shortRule'] == sr.RULE_ID and set(r) - set(base) == {'shortRule'}, f"VERSION 5、shortRule＝{r['shortRule']}，只多這個頂層欄位")
+        pooled = odds.overall()['groups']['US']
+        for x, b in zip(r['ranges'], base['ranges']):
+            check(x['oddsAll'] == pooled[x['key']] and all(c['odds'] == odds.line_odds(df, c['period'], 'SMA') for c in x['candidates']) and 'oddsAll' not in b and not any('odds' in c for c in b['candidates']),
+                  f"seed {seed} {x['key']}：每條候選的 odds＝line_odds、oddsAll＝美股全體；預設沒有這兩個欄位")
+        check(recommend(df, REF, '^DJI', short_rule=True)['ranges'][0]['oddsAll'] == odds.overall()['groups']['IDX']['short'] and recommend(df, REF, '2330.TW', short_rule=True)['ranges'][2]['oddsAll'] == odds.overall()['groups']['TW']['long'], '指數用 IDX、台股用 TW 的全體數字')
+        check(_no_odds(r)['ranges'][1:] == base['ranges'][1:] and _strip_short(r) == _strip_short(base) and r['suitability']['long'] == base['suitability']['long'], f'seed {seed}：中期、長期與預設逐項相同')
         check((g['final'], g['computedFinal'], g['held']) == (a['final'], a['computed'], a['held']) and g['previousFinal'] is None, f"seed {seed}：短期 final {g['final']}／computed {g['computedFinal']}／held {g['held']}＝short_rule.apply")
         check([c['period'] for c in g['candidates']] == [c['均線'] for c in a['cands']] and any(c['period'] == g['final'] for c in g['candidates']), '短期候選＝apply 的候選，含 final')
         for p in (15, 24, 33, g['computedFinal']):
@@ -152,7 +161,7 @@ def test_recommend():
             qs = q['ranges'][0]
             check(qs['previousFinal'] == p and {k: v for k, v in qs.items() if k != 'previousFinal'} == {k: v for k, v in g.items() if k != 'previousFinal'}, f'seed {seed}：上次短期 {p} → previousFinal 照記，短期結果不受影響')
         prev = {**base, 'ranges': [dict(x, final=x['min'] + 1) for x in base['ranges']]}
-        check(recommend(df, REF, 'TEST', short_rule=True, prev=prev)['ranges'][1:] == recommend(df, REF, 'TEST', prev=prev)['ranges'][1:], f'seed {seed}：有上次檔案時，中期、長期的 hysteresis 與預設相同')
+        check(_no_odds(recommend(df, REF, 'TEST', short_rule=True, prev=prev))['ranges'][1:] == recommend(df, REF, 'TEST', prev=prev)['ranges'][1:], f'seed {seed}：有上次檔案時，中期、長期的 hysteresis 與預設相同')
     df, _M, S, R = load(42); r = R['短期']; p = next(x for x in range(15, 34) if x not in {c['均線'] for c in r['cands']})
     with patched(sr, 'replay', lambda *a, **k: p): o = recommend(df, REF, 'TEST', short_rule=True)
     g = o['ranges'][0]

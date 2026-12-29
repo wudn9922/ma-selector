@@ -22,7 +22,8 @@
   - 測試：`tests/test_recommend.py`（`recommend()` 預設與 `select()` 結果逐項相同、批次腳本行為）、`tests/test_short_rule.py`（短期新規則）。
   - JSON VERSION 2（只多欄位，現行欄位不變）：每個區間的 `rank`（股票層級排名，同網頁 `standardize`）、短中期候選的 `score2y`（近2年分數(參考)）、`v2`（實驗選線 v2：短期 final1／final2、中期、長期、適合度與排名；**尚未驗證，只顯示**）。需要 `data/reference_v2.parquet`，不存在就不輸出 `score2y`／`v2`。
   - JSON VERSION 3（只多欄位，VERSION 2 的欄位名稱與意義不變）：市場成本、基準池、unsuitable、hysteresis 相關欄位，見下方「市場成本、台股基準池、unsuitable、hysteresis」。
-  - JSON VERSION 4（批次目前輸出的版本，只多欄位）：頂層 `shortRule`，`index.json` 另有 `shortRule`、`shortKeepPoints`；短期的 `final`／`held`／`computedFinal` 改由下方「短期新規則」決定。
+  - JSON VERSION 4（只多欄位）：頂層 `shortRule`，`index.json` 另有 `shortRule`、`shortKeepPoints`；短期的 `final`／`held`／`computedFinal` 改由下方「短期新規則」決定。
+  - JSON VERSION 5（批次目前輸出的版本，只多欄位）：每條候選的 `odds`、每個區間的 `oddsAll`（全體對照），格式 `[次數, 已有結果的次數]`，見下方「突破後機率」。
 
 ## 短期新規則（SMA15–33）
 網頁和批次（Atlas 建議均線 JSON）的短期都用這個規則（`core/short_rule.py`）。
@@ -49,6 +50,22 @@
 - 每月換線超過 2 天：28% → 12%。
 - 與使用者自己的線相差 2 天以內：32 → 36／65 檔（這個差異可能是運氣）。
 - 被騙次數**沒有減少**：每年 16.6 → 17.8 次。
+
+## 突破後機率（只顯示）
+網頁在每張候選表下方和「判定圖」分頁，列出這條均線過去的突破後來怎樣（`core/odds.py`）。**只描述過去，不影響分數與選線。**
+
+- **範圍**：近 2 年（504 根），向上突破和向下跌破都算（以下以向上為例，跌破反過來）。
+- **突破日**：收盤從均線一側站到另一側的那天。**收回**：之後某天收盤回到當天均線的原來那側。
+- **二日成立**：隔天的最高價和收盤價都比突破日高。
+- **3%／5% 的兩個起點**：盤中碰到均線＋1%（跌破 −1.5%）就進場（跳空用開盤價，收盤沒站上的雜訊進場也算）；或用突破日收盤價進場、隔天開始看。
+- **其他**：沒成立但還站著、收回後反轉／整理／再突破、回測均線守不守得住。每一項的定義寫在網頁表格下方。
+- **次數**：括號是次數，結果還沒出來的不算。**少於 10 次參考價值很低**；除了「先到 3%／5%」，各檔之間的差別多半是運氣。
+- **全體**：同一市場（美股／台股／指數與商品）很多檔的合計，存在 `data/breakout_odds.json`，由 `python scripts/build_breakout_odds.py` 產生（需要連網）。
+
+## 指數與商品
+側邊欄可從「常用指數／商品」選單挑，或直接輸入名稱（黃金、石油、日經225、道瓊、加權指數…）。
+- **資料來源**：指數、商品、比特幣先讀 Atlas 的公開日K；讀不到、沒有，或不到 900 根（剛開始封存，例如上證）就改用 Yahoo。股票一律用 Yahoo。台灣櫃買指數只有 Atlas 有。實際來源寫在網頁的說明列。
+- **限制**：選線規則與分數是用股票訂的，**用在指數與商品還沒有驗證**。回測成本也只是模擬（台灣指數用台股成本，其他用 0.1%）。
 
 ## Production selector
 下面是基本的選線流程。短期的權重和沿用以上一節為準。
@@ -103,7 +120,7 @@
 
   輸出：`final`（沿用時＝p0）、`computedFinal`（＝f）、`held`、`previousFinal`（上次的 final，沒有就 null）；沿用的 p0 不在候選裡時補進 `candidates`（附自己的分數與回測），所以 `final` 一定在 `candidates` 裡。v2 區塊不套用。批次腳本讀 `<out>/<ticker>.json` 當 prev（讀不了就當沒有）。
   動機：固定基準下，資料少 21 根，短／中／長期的 final 有 46%／30%／32% 會改變。三次月更模擬的證據：`experiments/hysteresis/report.md`。
-- **JSON VERSION 3**（只多欄位；以下是 VERSION 3 當時新增的內容，批次現在輸出 VERSION 4）：頂層 `market`（TW／US）、`costPct`（來回成本，%，例如 0.585）、`referencePool`（TW／US）、`adjusted`（價格是否已還原股利，取自 `df.attrs['adjusted']`；從 `--bars-dir` 的 CSV 讀入時 attrs 會遺失而是 false）、`scoring`（例如 `period+range+mark_to_market`，由百分位、平滑及視窗計價模式組成）；每個區間 `unsuitable`、`held`、`previousFinal`、`computedFinal`。`index.json`：`version`（現在是 4）、`scoring`、`costPct`（各市場）、`hystPoints`、`referenceAsofTW`，每檔另有 `market`、`referencePool`、`unsuitable`、`held`（各區間）。測試：`tests/test_recommend.py`（拿掉新欄位後與 VERSION 2 輸出逐項相同）、`tests/test_hysteresis.py`（每個條件單獨測）。
+- **JSON VERSION 3**（只多欄位；以下是 VERSION 3 當時新增的內容，批次現在輸出 VERSION 5）：頂層 `market`（TW／US）、`costPct`（來回成本，%，例如 0.585）、`referencePool`（TW／US）、`adjusted`（價格是否已還原股利，取自 `df.attrs['adjusted']`；從 `--bars-dir` 的 CSV 讀入時 attrs 會遺失而是 false）、`scoring`（例如 `period+range+mark_to_market`，由百分位、平滑及視窗計價模式組成）；每個區間 `unsuitable`、`held`、`previousFinal`、`computedFinal`。`index.json`：`version`（現在是 5）、`scoring`、`costPct`（各市場）、`hystPoints`、`referenceAsofTW`，每檔另有 `market`、`referencePool`、`unsuitable`、`held`（各區間）。測試：`tests/test_recommend.py`（拿掉新欄位後與 VERSION 2 輸出逐項相同）、`tests/test_hysteresis.py`（每個條件單獨測）。
 
 ## SMA／EMA 選擇（EMA 為實驗功能）
 - 網頁側邊欄「均線類型」可選：SMA（預設，與原本完全相同）、EMA、SMA＋EMA 並列。並列時兩者各自有一組候選與最後選擇，分開顯示，不放在同一個池子裡互相比較（兩者分數的基準分佈不同）。

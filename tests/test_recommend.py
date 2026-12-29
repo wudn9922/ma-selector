@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
 from regression_synth import synth
-from core import data, market, metrics, score, select as sel, score_v2, select_v2, standardize, short_rule
+from core import data, market, metrics, score, select as sel, score_v2, select_v2, standardize, short_rule, odds
 from core.recommend import recommend, MIN_BARS
 import build_recommendations as br
 def check(cond, msg): print(('PASS ' if cond else 'FAIL ') + msg); assert cond, msg
@@ -44,7 +44,9 @@ def test_batch_script():
         check(record['ticker'] == 'SHORT' and record['bars'] == 200 and bool(record['checkedAt']), '記錄資料不足的根數與檢查日')
         short = [s for s in idx['symbols'] if s['ticker'] == 'SHORT'][0]; check(not short['fresh'] and short['asof'] == '2026-01-02', '失敗的股票沿用上一次的檔案')
         r = json.loads((out / '2330.TW.json').read_text()); check(r['ticker'] == '2330.TW' and len(r['ranges']) == 3, '台股代號檔名與內容')
-        check(r['version'] == 4 and r['shortRule'] == short_rule.RULE_ID and idx['version'] == 4 and idx['shortRule'] == short_rule.RULE_ID and idx['shortKeepPoints'] == 10.0, '批次輸出 VERSION 4、shortRule、index 的 shortKeepPoints')
+        check(r['version'] == 5 and r['shortRule'] == short_rule.RULE_ID and idx['version'] == 5 and idx['shortRule'] == short_rule.RULE_ID and idx['shortKeepPoints'] == 10.0, '批次輸出 VERSION 5、shortRule、index 的 shortKeepPoints')
+        src = data.normalize(pd.read_csv(bars / '2330.TW.csv'))
+        check(all(g['oddsAll'] == odds.overall()['groups']['TW'][g['key']] and all(c['odds'] == odds.line_odds(src, c['period'], 'SMA') for c in g['candidates']) for g in r['ranges']), '批次 JSON：每條候選的 odds、每區間的 oddsAll（台股）')
         check('v2' in r and 'rank' in r['ranges'][0] and 'score2y' in r['ranges'][0]['candidates'][0] and idx['referenceV2Asof'], '批次輸出含排名、近2年分數、v2')
         br.main(['--tickers', 'SHORT', '--bars-dir', str(bars), '--out', str(out), '--workers', '1'])
         idx_path = out / 'index.json'
@@ -169,7 +171,7 @@ def test_batch_hysteresis_end_to_end():
             check(all(a['best'] == b['best'] and a['candidates'][:len([c for c in b['candidates']])] == b['candidates'] for a, b in zip(r3[tk]['ranges'], c0[tk]['ranges'])) and r3[tk]['suitability'] == c0[tk]['suitability'], f'{tk}：候選、分數、適合度與對照組相同（held 時只在尾端多一條舊 final）')
         print(f'# 三次月更共 {held_n} 個中長期區間沿用了舊 final；短期沿用重播的舊線 {short_held} 次')
         idx = json.loads((out / 'index.json').read_text()); s = {x['ticker']: x for x in idx['symbols']}
-        check(idx['version'] == 4 and idx['shortRule'] == short_rule.RULE_ID and idx['shortKeepPoints'] == 10.0 and idx['kind'] == 'SMA' and idx['scoring'] == 'period+range+mark_to_market' and idx['costPct'] == {'TW': 0.585, 'US': 0.1} and idx['hystPoints'] == 5.0 and idx['referenceAsofTW'] == _tw_asof() and idx['updated'] == len(TK), f"index.json：version 4、shortRule、shortKeepPoints、scoring、costPct、hystPoints（保留原有鍵）")
+        check(idx['version'] == 5 and idx['shortRule'] == short_rule.RULE_ID and idx['shortKeepPoints'] == 10.0 and idx['kind'] == 'SMA' and idx['scoring'] == 'period+range+mark_to_market' and idx['costPct'] == {'TW': 0.585, 'US': 0.1} and idx['hystPoints'] == 5.0 and idx['referenceAsofTW'] == _tw_asof() and idx['updated'] == len(TK), f"index.json：version 5、shortRule、shortKeepPoints、scoring、costPct、hystPoints（保留原有鍵）")
         check(all(s[tk]['final'] == dict(zip(('short', 'medium', 'long'), _fin(r3[tk]))) and s[tk]['market'] == 'US' and s[tk]['referencePool'] == 'US' and s[tk]['fresh'] and set(s[tk]['held']) == {'short', 'medium', 'long'} == set(s[tk]['unsuitable'])
                   and s[tk]['held'] == {g['key']: g['held'] for g in r3[tk]['ranges']} for tk in TK), 'index.json 的 symbols：final／market／referencePool／held／unsuitable')
         check(set(idx) >= {'version', 'kind', 'generatedAt', 'referenceAsof', 'referenceV2Asof', 'requested', 'updated', 'symbols', 'failed'}, '保留原本的 index.json 鍵')

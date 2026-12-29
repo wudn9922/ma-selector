@@ -1,12 +1,12 @@
 """抓資料（fetch_v 改成回傳 DataFrame）、load、wilder_atr"""
 import datetime as dt
-import json, re, urllib.request
+import io, json, re, urllib.request
 from urllib.parse import quote, urlencode
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import numpy as np, pandas as pd
 
-_TICKER = re.compile(r"[A-Z0-9^][A-Z0-9.\-]{0,31}", re.ASCII)
+_TICKER = re.compile(r"[A-Z0-9^][A-Z0-9.\-=]{0,31}", re.ASCII)   # = 給 Yahoo 期貨代號（GC=F）
 
 
 def normalize_ticker(value):
@@ -15,6 +15,53 @@ def normalize_ticker(value):
         return None
     ticker = value.strip().upper()
     return ticker if _TICKER.fullmatch(ticker) else None
+
+
+def resolve_ticker(value):
+    """網頁輸入：指數／商品的中文名稱（黃金、日經225…）→ 代號；其餘照 normalize_ticker"""
+    from core.market import INSTRUMENTS
+    key = re.sub(r"\s", "", value) if isinstance(value, str) else ""
+    return next((s for s, (name, _k, alias) in INSTRUMENTS.items() if key and key in (name, *alias)), None) or normalize_ticker(value)
+
+
+
+def fetch_atlas(tk, years=5):
+    """指數／商品日K（Atlas 的公開封存；只有已收盤的K棒，這些標的沒有股利）。只接受 core/market.py 列出的代號，其餘 ValueError"""
+    from core.market import ATLAS_ASSET, ATLAS_INDEX, ATLAS_RAW
+
+    def get(path):
+        req = urllib.request.Request(ATLAS_RAW + path, headers={"User-Agent": "ma-selector"})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return response.read().decode("utf-8")
+    if tk in ATLAS_INDEX:
+        bucket, name = ATLAS_INDEX[tk], quote(tk, safe="")
+        entry = json.loads(get(f"kline-archive/index/{bucket}/{quote(name, safe='')}.json"))   # 檔名本身就是編碼過的（%5ETWII.json）
+        frame = pd.concat([pd.read_csv(io.StringIO(get(f"kline-archive/{bucket}/{name}/{int(year)}.csv")))
+                           for year in sorted(entry["years"])[-(years + 1):]], ignore_index=True)
+    elif tk in ATLAS_ASSET:
+        doc = json.loads(get(f"generated/docs/report/research/candles/{ATLAS_ASSET[tk]}.json"))
+        frame = pd.DataFrame(doc["bars"], columns=["date", "open", "high", "low", "close", "volume"])
+    else:
+        raise ValueError("Not an Atlas instrument")
+    df = normalize(frame)
+    df = df[df.date >= df.date.iloc[-1] - pd.DateOffset(years=years)].reset_index(drop=True)
+    df.attrs.update(adjusted=False, source="Atlas")
+    return df
+
+
+def fetch(tk):
+    """網頁用：指數／商品先讀 Atlas，讀不到或沒有就用 Yahoo；股票一律 Yahoo（還原股利）。來源記在 attrs['source']"""
+    from core.market import ATLAS_ASSET, ATLAS_INDEX
+    if tk in ATLAS_INDEX or tk in ATLAS_ASSET:
+        try:
+            df = fetch_atlas(tk)
+            if len(df) >= 900:        # 剛開始封存的標的（例：上證）歷史太短，改用 Yahoo
+                return df
+        except Exception:
+            pass                      # Atlas 暫時讀不到 → Yahoo（櫃買指數 Yahoo 也沒有，錯誤會照常顯示）
+    df = fetch_yahoo(tk)
+    df.attrs["source"] = "Yahoo"
+    return df
 
 
 def fetch_yahoo(tk, rng="5y", adjust=True, *, completed_at=None):
