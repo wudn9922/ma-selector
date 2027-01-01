@@ -1,5 +1,11 @@
 # 趨勢分界均線選參數（Streamlit）
 
+## [▶ 開啟 MA Selector 線上分析工具](https://ma-selector-hfz29vjvvcgnnvatmo5ac3.streamlit.app/)
+
+直接使用網頁分析台股與美股的候選均線、歷史統計與回測；不用自行部署。可先試 [台積電（2330.TW）](https://ma-selector-hfz29vjvvcgnnvatmo5ac3.streamlit.app/?ticker=2330.TW)。
+
+使用免費 Streamlit Community Cloud；首次開啟休眠中的網站可能需要等待。多人同時分析不同股票時，可能因運算資源或行情來源限制而暫時變慢。研究及學習用途，回測不代表未來績效。
+
 規則全部依 `交接 均線選參數專案 給ClaudeCode.md`（v22）。`research/` 是舊的研究版腳本，只供回歸比對。
 
 ## 部署（免費）
