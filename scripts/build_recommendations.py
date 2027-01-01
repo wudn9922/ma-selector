@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import data, market, line_rule
-from core.recommend import recommend_lines, VERSION_LINES as VERSION
+from core.recommend import recommend_lines, LINES_SCORING, VERSION_LINES as VERSION
 ROOT = Path(__file__).resolve().parents[1]; SAFE = re.compile(r'^[A-Z0-9][A-Z0-9.\-]{0,31}$')
 INSUFFICIENT_COOLDOWN_DAYS = 90
 _POOLS = {}; _BARS = None     # _POOLS：{'US'|'TW': 基準池}；每個 worker 只載入一次
@@ -27,7 +27,7 @@ def _load(mkt):
 
 def _init(bars_dir):
     global _POOLS, _BARS
-    _BARS = Path(bars_dir) if bars_dir else None; us = _load('US'); tw = _load('TW'); _POOLS = {'US': us, 'TW': us if tw['pool'] == 'US' else tw}
+    _BARS = Path(bars_dir) if bars_dir else None; us = _load('US'); _POOLS = {'US': us, 'TW': _load('TW') if market.line_ref('TW', ROOT)[0] == 'TW' else us}
 
 def _bars(tk):
     if _BARS and (_BARS / f'{tk}.csv').exists(): return data.load(_BARS / f'{tk}.csv')
@@ -166,8 +166,8 @@ def main(argv=None):
             invalid_existing += 1
             print(f'{tk} 舊檔未納入索引：格式或讀取失敗；保留原檔', flush=True)
     asof = lambda name: json.loads((ROOT / 'data' / name).read_text()).get('asof') if (ROOT / 'data' / name).exists() else None
-    index = dict(version=VERSION, kind='SMA', generatedAt=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), referenceAsof=asof('reference.json'), referenceAsofTW=asof('reference_tw.json'),
-                 referenceV2Asof=asof('reference_v2.json'), costPct={m: round(c * 100, 4) for m, c in market.COSTS.items()}, lineRule=line_rule.RULE_ID, keepPoints=line_rule.KEEP_POINTS,
+    index = dict(version=VERSION, kind='SMA', generatedAt=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), referenceAsof=asof('reference_v2.json'), referenceAsofTW=asof('reference_tw_v2.json'),
+                 referenceV2Asof=asof('reference_v2.json'), costPct={m: round(c * 100, 4) for m, c in market.COSTS.items()}, scoring=LINES_SCORING, lineRule=line_rule.RULE_ID, keepPoints=line_rule.KEEP_POINTS,
                  requested=len(tks), processed=len(todo), updated=len(results), refresh=batch, symbols=symbols,
                  failed=[dict(ticker=k, reason=v) for k, v in sorted(errors.items())],
                  insufficient=[record for tk, record in sorted(insufficient.items()) if a.no_prune or tk in keep])

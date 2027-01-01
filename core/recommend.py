@@ -107,6 +107,7 @@ def recommend(df, ref, ticker, kind='SMA', reference_asof=None, ref_bests=None, 
         out['v2'] = _v2(df, M, ref_v2, R['長期']['final'], ref_bests_v2, cost, window_mode); out['v2']['referencePool'] = ref_pool_v2 or ref_pool
     return out
 
+LINES_SCORING = f'{score.PCT_MODE}+neighbors+{sel.WINDOW_MODE}'
 LINE_KEYS = {'短中期': 'short', '長期': 'long'}
 def recommend_lines(df, ref, ticker, reference_asof=None, ref_bests=None, ref_pool='US'):
     """ref＝line_rule.full_ref(...)；ref_bests＝line_rule.ref_bests(ref)（可省略，少 rank）。回傳 dict 或 None（資料不足）"""
@@ -121,5 +122,5 @@ def recommend_lines(df, ref, ticker, reference_asof=None, ref_bests=None, ref_po
         if ref_bests is not None: g['rank'] = dict(best=_num(r['best'], 1), **_rank(ref_bests[nm].to_numpy(float), r['best']))
         ranges.append(g)
     return dict(version=VERSION_LINES, ticker=ticker, kind='SMA', market=market_of(ticker), costPct=_num(cost * 100), referencePool=ref_pool, adjusted=bool(df.attrs.get('adjusted', False)),
-                scoring=f'{score.PCT_MODE}+neighbors+{sel.WINDOW_MODE}', windowMode=sel.WINDOW_MODE, asof=str(df.date.iloc[-1].date()), bars=N, limited=N < FULL_BARS, referenceAsof=reference_asof,
+                scoring=LINES_SCORING, windowMode=sel.WINDOW_MODE, asof=str(df.date.iloc[-1].date()), bars=N, limited=N < FULL_BARS, referenceAsof=reference_asof,
                 suitability=dict(short=ranges[0]['best'], long=ranges[1]['best']), ranges=ranges, lineRule=lr.RULE_ID)

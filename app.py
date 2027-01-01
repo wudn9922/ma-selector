@@ -152,7 +152,7 @@ with tab1:
         Rk, Mik = R[k], Mi[k]
         for nm, lo, hi, W in RANGES[k]:
             r = Rk[nm]; st.markdown(f"**{nm}（{k}{lo}–{hi}，回測看近 {W//252} 年）**　最後選擇：{k}{r['final']}" + (f"，另一條可參考：{k}{r['second']}" if r.get('second') else ''))
-            if r.get('held'): st.caption(f"沿用舊線：這次新算的是 {k}{r['computed']}，但分數沒有比 {k}{r['final']} 高出 {short_rule.KEEP_POINTS:.0f} 分以上，所以不換（用最近 12 個月底加上最新一天檢查）。")
+            if r.get('held'): st.caption(f"沿用舊線：這次新算的是 {k}{r['computed']}，但分數沒有比 {k}{r['final']} 高出 {line_rule.KEEP_POINTS:.0f} 分以上，所以不換（用最近 12 個月底加上最新一天檢查）。")
             if r.get('second'): st.caption(f"{k}{r['second']} 跟 {k}{r['final']} 差 {line_rule.SECOND_GAP} 天以上，分數也不輸，但沒有高出 {line_rule.KEEP_POINTS:.0f} 分，所以只列出來參考。")
             if r.get('peak') is False: st.caption(f"{nm}沒有明顯的高峰（分數一路往區間外升），這條線參考價值較低。")
             if max(c['反手報酬'] for c in r['cands']) <= 0:   # 用醒目的彩色文字而不是 st.warning：測試用的合成股常有這種區間，而 smoke test 把 st.warning 當成異常
