@@ -21,10 +21,14 @@ jobs:
       - run: pip install pandas numpy pyarrow
       - name: v2 基準分佈（83 檔、1y／2y／3y 三視窗特徵；不動 data/reference.parquet）
         run: python scripts/build_reference_v2.py
+      - name: 區間外的基準（SMA11–14、111–114，判斷高峰用；名單沿用現有 json）
+        run: |
+          python scripts/build_reference_edge.py --market us
+          python scripts/build_reference_edge.py --market tw
       - name: commit
         run: |
           git config user.name "github-actions"; git config user.email "actions@github.com"
-          git add data/reference_v2.parquet data/reference_v2.json
+          git add data/reference_v2.parquet data/reference_v2.json data/reference_edge.parquet data/reference_edge.json data/reference_edge_tw.parquet data/reference_edge_tw.json
           git diff --cached --quiet && { echo "No changes to commit"; exit 0; }
           git commit -m "Update v2 reference distribution"
           for attempt in 1 2 3; do

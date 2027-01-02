@@ -111,6 +111,11 @@ def ref_files(market, root=ROOT):
     d = Path(root) / 'data'; sfx = '' if market == 'US' else '_tw'
     return dict(sma=d / f'reference{sfx}.parquet', v2=d / f'reference{sfx}_v2.parquet')
 
+def line_ref(market, root=ROOT):
+    """core/line_rule.py 的基準 → (池, v2 路徑, 區間外 edge 路徑)；台股兩個檔都在才用台股池，否則退回美股"""
+    d = Path(root) / 'data'; tw = d / 'reference_tw_v2.parquet', d / 'reference_edge_tw.parquet'
+    return ('TW', *tw) if market == 'TW' and all(f.exists() for f in tw) else ('US', d / 'reference_v2.parquet', d / 'reference_edge.parquet')
+
 def pick_pool(market, root=ROOT):
     """市場 → (sma 基準池, sma 路徑, v2 路徑, v2 基準池)。台股且 reference_tw.parquet 存在 → 'TW'，否則退回美股檔（同過去）；
     v2 與 sma 各自獨立判斷：台股 v2 檔不存在就用美股 v2（第四項＝v2 實際用的池）"""

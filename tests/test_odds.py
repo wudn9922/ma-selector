@@ -171,9 +171,9 @@ def test_pooled_file():
     check(set(j['groups']) == {'US', 'TW', 'IDX'} and j['bars'] == 504 and j['asof'] and odds.overall() == j, 'breakout_odds.json：US／TW／IDX、504 根；overall() 讀同一份')
     for g, v in j['groups'].items():
         ok = 0 < v['n'] <= len(v['tickers'])
-        for r in ('short', 'medium', 'long'):
+        for r in ('short', 'long'):   # 兩段選線；舊檔多出的 medium 不要求也不使用
             ok = ok and set(v[r]) == set(odds.KEYS) and all(0 <= h <= n for h, n in v[r].values()) and v[r]['ok'][1] == v[r]['stay'][1] == v[r]['back'][1] == sum(v[r][k][0] for k in ('ok', 'stay', 'back')) > 0
-        check(ok, f'{g}：三個區間、每個鍵、次數 ≤ 總數（n={v["n"]}）')
+        check(ok, f'{g}：短中期與長期、每個鍵、次數 ≤ 總數（n={v["n"]}）')
     check(odds.overall(str(ROOT / 'data' / 'no_such_file.json')) is None, '沒有檔案 → None')
 
 if __name__ == '__main__':

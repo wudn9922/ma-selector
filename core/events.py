@@ -63,7 +63,7 @@ def events(O, H, L, C, ma, atr, x=.01, c=.015, tg=.03, cost=COST):   # cost＝�
             sg, st, bday = rt
             if pos == -sg: rt = None
             elif (L[t] <= Lb[t]) if sg == 1 else (H[t] >= U[t]):
-                rts.append(dict(t=st, up=sg == 1, state='失敗', res=0, ex=False)); rt = None
+                rts.append(dict(t=st, up=sg == 1, state='失敗', res=0, ex=False, at=t)); rt = None
             elif bday is None:
                 if t - st > 10: rts.append(dict(t=st, up=sg == 1, state='無效', res=-1, ex=False)); rt = None
                 elif (C[t] > O[t] and C[t] > C[t - 1]) if sg == 1 else (C[t] < O[t] and C[t] < C[t - 1]): rt = (sg, st, t)
